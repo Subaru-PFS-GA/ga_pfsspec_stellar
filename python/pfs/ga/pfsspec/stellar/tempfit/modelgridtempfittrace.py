@@ -120,7 +120,10 @@ class ModelGridTempFitTrace(TempFitTrace):
         f = self.get_diagram_page('pfsGA-tempfit-params-{id}',
                                   title='TempFit parameters - {id}',
                                   npages=1, nrows=nparam, ncols=nparam,
-                                  gutters=(0.25, 0.25))
+                                  page_options=dict(
+                                      page_size=(8.0, 11.0),
+                                      gutters=(0.15, 0.15)   
+                                  ))
 
         # Collect the axes from the free parameters and RV
         axes = []
@@ -128,7 +131,7 @@ class ModelGridTempFitTrace(TempFitTrace):
         for p in params_free:
             # limits = params_bounds[p]
             if not (np.isnan(params_fit[p]) or np.isnan(params_err[p])):
-                limits = (params_fit[p] - 10 * params_err[p], params_fit[p] + 10 * params_err[p])
+                limits = [params_fit[p] - 10 * params_err[p], params_fit[p] + 10 * params_err[p]]
             else:
                 limits = None
             axes.append(DiagramAxis(limits, label=p))
@@ -137,7 +140,7 @@ class ModelGridTempFitTrace(TempFitTrace):
 
         # limits = rv_bounds
         if not rv_fixed:
-            limits = (rv_fit - 10 * rv_err, rv_fit + 10 * rv_err)
+            limits = [rv_fit - 10 * rv_err, rv_fit + 10 * rv_err]
             axes.append(DiagramAxis(limits, label='v_los'))
             priors.append((rv_prior, limits, None, None))
 
@@ -164,7 +167,7 @@ class ModelGridTempFitTrace(TempFitTrace):
         cc.errorbar(*all_params, sigma=[1, 2, 3])
 
         # Plot the priors            
-        cc.plot_priors(*priors, normalize=True)
+        cc.plot_priors(*priors, normalize=True, auto_limits=True)
 
         # Print the final best fit parameters and their errors
         cc.print_parameters(*all_params)
@@ -189,7 +192,9 @@ class ModelGridTempFitTrace(TempFitTrace):
 
         f = self.get_diagram_page(key, npages=1, nrows=1, ncols=1,
                                   title=title,
-                                  page_size=(4, 4))
+                                  page_options=dict(
+                                      page_size=(4, 4)
+                                  ))
 
         labels = list(params.keys())
         axes = list(params.values())

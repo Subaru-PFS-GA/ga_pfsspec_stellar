@@ -293,7 +293,9 @@ class TempFitTrace(Trace, SpectrumTrace):
 
         f = self.get_diagram_page(key, npages=1, nrows=1, ncols=1,
                                   title=title,
-                                  page_size=(5.5, 3.5))
+                                  page_options=dict(
+                                    page_size=(5.5, 3.5)
+                                  ))
         p = DistributionPlot()
         ax = f.add_diagram((0, 0, 0), p)
 
@@ -337,8 +339,7 @@ class TempFitTrace(Trace, SpectrumTrace):
         """
 
         f = self.get_diagram_page(key, npages=1, nrows=1, ncols=1,
-                                  title=title,
-                                  page_size=(5.5, 3.5))
+                                  title=title)
         ax = f.add_axes((0, 0, 0))
 
         text = ''
@@ -389,7 +390,9 @@ class TempFitTrace(Trace, SpectrumTrace):
         
         f = self.get_diagram_page(key, npages=1, nrows=1, ncols=1,
                                   title=title,
-                                  page_size=(5.5, 3.5))
+                                  page_options=dict(
+                                    page_size=(5.5, 3.5)
+                                  ))
         ax = f.add_axes((0, 0, 0))
         ax.plot(rv, '-k')
         ax2 = ax.twinx()
