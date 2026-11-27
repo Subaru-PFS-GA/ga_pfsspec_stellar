@@ -1069,7 +1069,7 @@ class TempFit():
 
         return temp
 
-    def preprocess_templates(self, state, pp_spec, templates, rv, ebv=None):
+    def preprocess_templates(self, state, pp_spec, templates, rv, ebv=None, psf=None, wlim=None, resample=True):
         """
         Preprocess the templates to match the observations. This is basically simulating
         and observation.
@@ -1089,10 +1089,7 @@ class TempFit():
             Preprocessed templates
         """
 
-        # Pre-process each exposure in each arm and pass them to the log L calculator
-        # function of the flux correction or continuum fit model.
         pp_temp = { arm: [] for arm in pp_spec }
-
         for arm, ei, mi, spec in self.enumerate_spectra(pp_spec,
                                                         per_arm=False, per_exp=False,
                                                         include_none=True,
@@ -1100,7 +1097,14 @@ class TempFit():
                                                         mask_bits=self.mask_bits):
             
             if spec is not None:
-                temp = self.process_template(state, arm, templates[arm], spec, rv)
+                temp = self.process_template(state,
+                                             arm,
+                                             templates[arm],
+                                             spec,
+                                             rv,
+                                             psf=psf[arm] if psf is not None else None,
+                                             wlim=wlim,
+                                             resample=resample)
                 pp_temp[arm].append(temp)
             else:
                 pp_temp[arm].append(None)
@@ -1109,16 +1113,16 @@ class TempFit():
         if self.extinction_model is not None and ebv is not None:
             self.extinction_model.apply_extinction(pp_temp, ebv)
 
-        if self.trace is not None:
-            for arm, ei, mi, spec in self.enumerate_spectra(pp_spec,
-                                                            per_arm=False, per_exp=False,
-                                                            include_none=True,
-                                                            include_masked=True,
-                                                            mask_bits=self.mask_bits):
-                
-                temp = pp_temp[arm][ei] if spec is not None else None
-                if temp is not None:
-                    self.trace.on_extinction_template(arm, rv, ebv, templates[arm], temp)
+            if self.trace is not None:
+                for arm, ei, mi, spec in self.enumerate_spectra(pp_spec,
+                                                                per_arm=False, per_exp=False,
+                                                                include_none=True,
+                                                                include_masked=True,
+                                                                mask_bits=self.mask_bits):
+                    
+                    temp = pp_temp[arm][ei] if spec is not None else None
+                    if temp is not None:
+                        self.trace.on_extinction_template(arm, rv, ebv, templates[arm], temp)
 
         return pp_temp
     

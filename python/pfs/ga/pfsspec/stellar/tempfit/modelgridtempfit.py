@@ -83,6 +83,7 @@ class ModelGridTempFit(TempFit):
             orig=orig)
 
         if not isinstance(orig, ModelGridTempFit):
+            self.push_down_convolution = True
             self.template_grids = None       # Model grids for each spectrograph arm
             self.synthmag_filters = None     # Photometric filters for each instrument
             self.synthmag_grids = None       # Template grids to calculate synthetic magnitudes
@@ -95,6 +96,7 @@ class ModelGridTempFit(TempFit):
             self.params_scale = None         # Scaling factor for each parameter to improve numerical stability
             self.params_bias = None          # Bias for each parameter to improve numerical stability
         else:
+            self.push_down_convolution = orig.push_down_convolution
             self.template_grids = orig.template_grids
             self.synthmag_filters = orig.synthmag_filters
             self.synthmag_grids = orig.synthmag_grids
@@ -229,7 +231,10 @@ class ModelGridTempFit(TempFit):
     def process_template_impl(self, state, arm, template, spectrum, rv, psf=None, wlim=None):
         # Skip convolution because convolution is pushed down to the
         # model interpolator to support caching            
-        return super().process_template_impl(state, arm, template, spectrum, rv, psf=None, wlim=wlim)
+        if self.push_down_convolution:
+            psf = None
+
+        return super().process_template_impl(state, arm, template, spectrum, rv, psf=psf, wlim=wlim)
         
     def calculate_log_L(
             self,
