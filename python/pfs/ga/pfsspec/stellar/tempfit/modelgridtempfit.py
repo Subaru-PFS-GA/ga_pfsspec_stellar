@@ -1429,12 +1429,24 @@ class ModelGridTempFit(TempFit):
             def callback(x):
                 x = x * state.scale + state.bias
                 log_L = state.log_L_fun(x)
-                params, rv = state.unpack_params(x)
+
+                if state.rv_fixed:
+                    params = state.unpack_params(x)
+                    rv = state.rv_0
+                else:
+                    params, rv = state.unpack_params(x)
+
                 self.trace.on_fit_rv_iter(rv, params, log_L, state.log_L_fun)
         else:
             callback = None
 
         # Call the optimizer
+
+        params_string = ", ".join([f"{p}={state.params_0[p]}" for p in state.params_free])
+        params_free_string = ", ".join(state.params_free)
+        logger.info(f"Starting optimization from rv={state.rv_0}, params={params_string} using method {method}. "
+                    f"Free parameters are {params_free_string}.")
+
         if method == 'Nelder-Mead':        
             x_fit, flags_fit = self.optimize_nelder_mead(x_0, steps, bounds,
                                                   llh,
@@ -1481,6 +1493,10 @@ class ModelGridTempFit(TempFit):
         state.a_err = None
         state.cov = None
         state.cov_params = None
+
+        params_string = ", ".join([f"{p}={state.params_fit[p]}" for p in state.params_fit])
+        logger.info(f"Optimization ended with rv={state.rv_fit}, params={params_string} using method {method}. "
+                    f"Free parameters were {params_free_string}.")
 
         # Check if the fit is not at the edge of the bounds or priors and
         # that the results are not very unlikely by the priors
