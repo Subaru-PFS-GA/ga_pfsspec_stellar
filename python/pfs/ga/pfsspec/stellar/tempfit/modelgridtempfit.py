@@ -313,7 +313,8 @@ class ModelGridTempFit(TempFit):
 
     def eval_synth_flux_log_L(self, fluxes, rv, ebv, params):
         """
-        Calculate the log-likelihood of the observed fluxes
+        Calculate the log-likelihood of the observed fluxes. Calculate synthetic fluxes
+        from the templates and compare them to the observed fluxes.
         """
 
         # TODO: cache the filter / flux pairing
@@ -347,21 +348,31 @@ class ModelGridTempFit(TempFit):
                         if temp is None:
                             # Otherwise interpolate a new template
                             grid = self.synthmag_grids[instrument][band2]
-                            temp = grid.interpolate_model(**params)
+                            if grid is not None:
+                                
+                                # Make sure all parameters of the grid are constrained, regardless of
+                                # the fitted parameters
+                                # TODO: add method to ModelGrid to return default parameters
+                                pp = { p: 0.0 for i, p, ax in grid.enumerate_axes() }
+                                pp.update(params)
 
-                            # Apply extinction
-                            if self.extinction_model is not None and ebv is not None:
-                                # TODO: we could cache the extinction curve for each grid
-                                ext_curve = self.extinction_model.eval_extinction_single(temp)
-                                self.extinction_model.apply_extinction_single(temp, ebv, ext_curve)
+                                temp = grid.interpolate_model(**pp)
 
-                            # Apply Doppler shift
-                            # TODO: does it make any difference when rv is small?
-                            # TODO: rv can be an array, handle that
-                            # if rv is not None:
-                            #     temp.set_rv(rv)
+                                if temp is not None:
+                                    # Apply extinction
+                                    if self.extinction_model is not None and ebv is not None:
+                                        # TODO: we could cache the extinction curve for each grid
+                                        ext_curve = self.extinction_model.eval_extinction_single(temp)
+                                        self.extinction_model.apply_extinction_single(temp, ebv, ext_curve)
 
-                        templates[band2] = temp
+                                    # Apply Doppler shift
+                                    # TODO: does it make any difference when rv is small?
+                                    # TODO: rv can be an array, handle that
+                                    # if rv is not None:
+                                    #     temp.set_rv(rv)
+
+                        if temp is not None:
+                            templates[band2] = temp
 
                         if band1 is not None:
                             colors.append((band1, band2))
@@ -381,6 +392,10 @@ class ModelGridTempFit(TempFit):
                 # Calculate the flux ratios and errors, assume no covariance
                 # TODO: do we want to use covariances here? We don't have them at the moment
                 for band1, band2 in colors:
+                    # Skip color if synthetic fluxes are unavailable for either band
+                    if band1 not in synth_flux or band2 not in synth_flux:
+                        continue
+
                     synth_ratio = synth_flux[band1] / synth_flux[band2]
                     obs_ratio = obs_flux[band1] / obs_flux[band2]
                     obs_ratio_err = obs_ratio ** 2 * \
@@ -389,7 +404,7 @@ class ModelGridTempFit(TempFit):
 
                     # Calculate the contribution to log L
                     log_L += -0.5 * (obs_ratio - synth_ratio) ** 2 / obs_ratio_err
-                    
+
         assert np.isfinite(log_L), "log_L is not finite in eval_synth_flux_log_L"
 
         return log_L
@@ -1310,13 +1325,36 @@ class ModelGridTempFit(TempFit):
                 params
             )
 
+            # Add the contribution from the parameter priors, including ebv
+            if 'T_eff' in state.params_priors:
+                log_L[i] += self.eval_prior(state.params_priors['T_eff'], params['T_eff'])
+
+        mask = np.isfinite(log_L)
+
+        # In case the synth mags are missing, use mean as T_eff guess
+        if mask.sum() == 0:
+            logger.warning("Synthetic fluxes are unavailable; using the mean T_eff as the initial guess.")
+            method = 'mean'
+        elif np.all(log_L[mask] == 0.0):
+            logger.warning("Synthetic fluxes are unavailable; using the mean T_eff as the initial guess.")
+            method = 'mean'
+
+        T_eff_guess = None
+        good = False
+        
         if method == 'max':
-            pp, pcov = None, None
-            imax = np.argmax(log_L)
-            T_eff_guess = T_eff[imax]
-            log_L_guess = log_L[imax]
-            log_L_curve = None
-        else:
+            imax = np.argmax(log_L[mask])
+            if imax == 0 or imax == mask.sum() - 1:
+                logger.warning("Guess for T_eff is at the edge of the grid; using the mean value instead.")
+                method = 'mean'
+            else:
+                T_eff_guess = T_eff[mask][imax]
+                good = True
+        
+        if method == 'mean':
+            T_eff_guess = np.mean(T_eff[mask])
+
+        if T_eff_guess is None:
             raise NotImplementedError()
 
         logger.info(f"Guess for T_eff using the method `{method}` is {T_eff_guess:0.3f} K.")
@@ -1327,7 +1365,7 @@ class ModelGridTempFit(TempFit):
 
         state.params_guess = { 'T_eff': T_eff_guess }
 
-        return state, T_eff, log_L
+        return state, T_eff, log_L, good
 
     def guess_rv_ml(self, state, steps=None, method='lorentz', smooth=False):
         """

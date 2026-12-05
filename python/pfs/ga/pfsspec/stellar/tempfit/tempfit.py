@@ -875,9 +875,7 @@ class TempFit():
             spec.sigma2 = spec.flux_err ** 2
 
             if self.error_softening:
-                spec.sigma2 += (self.error_softening * np.median(spec.flux_err)) ** 2
-
-            spec.mask &= ~np.isnan(spec.sigma2)
+                spec.sigma2 += (self.error_softening * np.nanmedian(spec.flux_err)) ** 2
         else:
             spec.sigma2 = None
 
@@ -1288,9 +1286,25 @@ class TempFit():
 
         # Flux error
         if self.use_error and spec.flux_err is not None:
+            mask &= ~np.isnan(spec.flux_err)
             mask &= (spec.flux_err / spec.flux) > 1e-5
 
         return mask
+
+    def append_mask(self, spec, mask, mask_bits=1):
+        """
+        Append mask bits to the spectrum mask
+        """
+
+        if spec.mask is None:
+            spec.mask = mask
+        elif spec.mask.dtype == bool:
+            spec.mask &= mask
+        else:                           
+            # spec.mask is a bit mask
+            # mask is True where the continuum is valid so set the bit
+            # where where the mask is false
+            spec.mask = np.where(mask, spec.mask, spec.mask | mask_bits)
     
     def eval_prior(self, prior, x):
         """
@@ -2489,8 +2503,6 @@ class TempFit():
                                                            apply_correction=False)
 
             # Pass the log likelihood function to the trace
-            
-
             self.trace.on_fit_rv_finish(ss, tt, 
                                         state.rv_0, state.rv_fit, state.rv_err, state.rv_bounds, state.rv_prior, state.rv_step, False,
                                         state.log_L_0, state.log_L_fit, log_L_fun)
@@ -2836,16 +2848,29 @@ class TempFit():
         # pp_spec.flux is observed flux scaled to unity and pp_temp.flux is scaled to unity.
 
         # Append the correction model to the original spectra but do not change the flux
-        self.correction_model.append_model(spectra, corrections, correction_masks, apply_mask=True,
-                                           normalization=None, apply_normalization=False)
+        self.correction_model.append_model(
+            spectra,
+            corrections,
+            correction_masks,
+            apply_mask=False,
+            normalization=None,
+            apply_normalization=False
+        )
         
         # Append the flux correction to the templates so that they match the observed flux but
         # do not actually change the flux
-        self.correction_model.append_model(state.pp_temp, corrections, correction_masks, apply_mask=False,
-                                           normalization=None, apply_normalization=False)
+        self.correction_model.append_model(
+            state.pp_temp,
+            corrections,
+            correction_masks,
+            apply_mask=False,
+            normalization=None,
+            apply_normalization=False
+        )
 
         if self.extinction_model is not None:
             self.extinction_model.append_model(spectra, ebv_fit)
+            # TODO: set mask bit
 
         if apply_correction:
             if match is None:

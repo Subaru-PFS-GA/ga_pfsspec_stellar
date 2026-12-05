@@ -76,7 +76,7 @@ class CorrectionModel():
                     self._append_model_impl(spec, corr, normalization, apply_normalization=apply_normalization)
                     
                     if mask is not None and apply_mask:
-                        self._apply_correction_mask_impl(spec, mask, mask_bit=mask_bit)
+                        self.tempfit.append_mask(spec, mask, mask_bits=mask_bit)
 
     def apply_correction(self, spectra, template=False):
 
@@ -131,17 +131,6 @@ class CorrectionModel():
         """
 
         pass
-
-    def _apply_correction_mask_impl(self, spec, mask, mask_bit=1):
-        if spec.mask is None:
-            spec.mask = mask
-        elif spec.mask.dtype == bool:
-            spec.mask &= mask
-        else:                           
-            # spec.mask is a bit mask
-            # mask is True where the continuum is valid so set the bit
-            # where where the mask is false
-            spec.mask = np.where(mask, spec.mask, spec.mask | mask_bit)
 
     def get_wave_include(self):
         return None

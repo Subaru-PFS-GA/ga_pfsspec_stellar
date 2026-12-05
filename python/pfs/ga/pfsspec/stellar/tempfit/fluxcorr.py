@@ -663,6 +663,27 @@ class FluxCorr(CorrectionModel):
         return -1.0 / (nu_0 * dd_nu_0)
     
     def eval_correction(self, state, pp_specs, pp_temps, a=None):
+        """
+        Evaluate the flux correction for each arm and exposure.
+
+        Parameters
+        ----------
+        state : object
+            Fitting state used to calculate flux correction coefficients.
+        pp_specs : dict
+            Preprocessed spectra, keyed by arm.
+        pp_temps : dict
+            Preprocessed templates, keyed by arm.
+        a : array-like, optional
+            Flux correction coefficients. If None, calculate them from state.
+
+        Returns
+        -------
+        corrections : dict
+            Flux corrections, keyed by arm and exposure.
+        correction_masks : dict
+            Masks for the flux corrections vectors, keyed by arm and exposure.
+        """
 
         def eval_flux_corr(temp, basis, mask, a):
             # Evaluate the flux correction model
@@ -693,7 +714,7 @@ class FluxCorr(CorrectionModel):
                 else:
                     corrections[arm].append(None)
                     correction_masks[arm].append(None)
-                    
+
         return corrections, correction_masks
 
     def _append_model_impl(self, spec, corr, normalization, apply_normalization=False):

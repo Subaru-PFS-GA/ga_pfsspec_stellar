@@ -141,6 +141,12 @@ class TempFitTrace(Trace, SpectrumTrace):
             # Plot a zoom-in of the likelihood function
             if log_L_fun is not None and rv_fit is not None and rv_err is not None:
 
+                if np.isnan(rv_err):
+                    if rv_bounds is not None:
+                        rv_err = rv_bounds[1] - rv_bounds[0]
+                    else:
+                        rv_err = 5.0
+
                 rv = np.linspace(rv_fit - 3 * rv_err, rv_fit + 3 * rv_err, 100)
                 rv_lim = (rv_fit - 5 * rv_err, rv_fit + 5 * rv_err)
                 log_L = log_L_fun(rv)
