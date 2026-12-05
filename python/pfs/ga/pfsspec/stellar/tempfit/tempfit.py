@@ -266,7 +266,7 @@ class TempFit():
         Reset the state of the object
         """
 
-        self.template_cache = ReadOnlyCache()
+        self.template_cache = ReadOnlyCache(max_size=100)
 
         if self.correction_model is not None:
             self.correction_model.reset()
