@@ -152,8 +152,20 @@ class ModelGridTempFit(TempFit):
             self.params_0[p] = x_0
             self.params_bounds[p] = bounds
             self.params_steps[p] = step
-            self.params_scale[p] = self.PARAM_SCALE_DEFAULT[p] if p in self.PARAM_SCALE_DEFAULT else 1.0
-            self.params_bias[p] = self.PARAM_BIAS_DEFAULT[p] if p in self.PARAM_BIAS_DEFAULT else 0.0
+
+            if params[p].has_scale():
+                self.params_scale[p] = params[p].scale
+            elif p in self.PARAM_SCALE_DEFAULT:
+                self.params_scale[p] = self.PARAM_SCALE_DEFAULT[p]
+            else:
+                self.params_scale[p] = 1.0
+
+            if params[p].has_bias():
+                self.params_bias[p] = params[p].bias
+            elif p in self.PARAM_BIAS_DEFAULT:
+                self.params_bias[p] = self.PARAM_BIAS_DEFAULT[p]
+            else:
+                self.params_bias[p] = 0.0
 
             if fixed:
                 self.params_fixed[p] = x_0
@@ -1725,25 +1737,43 @@ class ModelGridTempFit(TempFit):
 
         flags = 0
 
-        # Generate the initial simplex for the Nelder-Mead method
-        if steps is not None:
+        # Generate the initial simplex for the Nelder-Mead method. The size of
+        # the simplex is determined from the bounds, not the step size. One of the
+        # vertices is the initial guess, and the remaining vertices are offset along
+        # each parameter axis.
+        if bounds is not None:
             xx_0 = np.empty((x_0.size + 1, x_0.size))
-            xx_0[:x_0.size] = x_0 - np.eye(x_0.size) * steps * 5
             xx_0[-1] = x_0
+            d_lo = x_0 - bounds[:, 0]
+            d_hi = bounds[:, 1] - x_0
+            xx_0[:x_0.size] = x_0 + np.eye(x_0.size) * np.where(d_hi >= d_lo, 0.3 * d_hi, -0.3 * d_lo)
+
+            assert np.all(xx_0 >= bounds[:, 0])
+            assert np.all(xx_0 <= bounds[:, 1])
         else:
-            logger.warning('No step size is specified, cannot generate initial simplex.')
+            logger.warning('No bounds are specified, cannot generate initial simplex.')
             xx_0 = None
             flags |= TempFitFlag.BADINIT
 
         with Timer(f'Starting optimization with Nelder-Mead and {x_0.size} parameter(s).', logger=logger, level=logging.INFO):
-            out = minimize(llh,
-                           x0=x_0, bounds=bounds, method='Nelder-Mead', callback=callback,
-                           options=dict(maxiter=max_iter, initial_simplex=xx_0))
+            out = minimize(
+                llh,
+                x0 = x_0,
+                bounds = bounds,
+                method = 'Nelder-Mead',
+                callback = callback,
+                options = dict(
+                    maxiter = max_iter,
+                    initial_simplex = xx_0,
+                    fatol = 0.5,                # \Delta log L
+                    xatol = 1.0                 # sigma units
+                )
+            )
 
         # Calculate the volume of the initial and final simplex
         def vol(xx):
             if xx is not None:
-                return np.linalg.det(xx[:-1] - xx[-1]) / factorial(xx.shape[1])
+                return np.abs(np.linalg.det(xx[:-1] - xx[-1]) / factorial(xx.shape[1]))
             else:
                 return np.nan
 
@@ -1754,7 +1784,7 @@ class ModelGridTempFit(TempFit):
             vol_0 = np.nan
             vol_f = np.nan
     
-        logger.info(f"Nelder-Mead initial simplex volume: {vol_0:0.3f}, final simplex volume: {vol_f:0.3f}")
+        logger.info(f"Nelder-Mead initial simplex volume: {vol_0:0.6f}, final simplex volume: {vol_f:0.6f}")
         
         if out.success or out.nit == max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
@@ -1774,19 +1804,28 @@ class ModelGridTempFit(TempFit):
     def optimize_gradient(self, x_0, steps, bounds,
                           llh,
                           max_iter,
-                          ftol=1e-10,
+                          ftol=1e-14,
                           callback=None):
 
         flags = 0
 
         with Timer(f'Starting optimization with gradient L-BFGS-B and {x_0.size} parameter(s).', logger=logger, level=logging.INFO):
-            out = minimize(llh,
-                           x0=x_0, bounds=bounds, method='L-BFGS-B', callback=callback,
-                           options=dict(
-                               maxiter=max_iter,
-                               ftol=ftol))
+            out = minimize(
+                llh,
+                x0 = x_0,
+                bounds = bounds,
+                callback = callback,
+                method = 'L-BFGS-B',
+                options = dict(
+                    maxiter = max_iter,
+                    jac = '3-point',
+                    eps = 1e-3,         # in sigma units
+                    gtol = 0.05,        # in sigma units
+                    ftol = ftol         # in log L units
+                )
+            )
 
-        logger.info(f"Optimizer final Jacobian: {out.jac}")
+        logger.info(f"Optimizer final Jacobian: {out.jac}".replace('\n', ' '))
             
         if out.success or out.nit == max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
@@ -2362,6 +2401,7 @@ class ModelGridTempFit(TempFit):
             params_fit=None,
             a_fit=None,
             match=None,
+            append_correction=True,
             apply_correction=True):
 
         if templates is None:
@@ -2386,4 +2426,5 @@ class ModelGridTempFit(TempFit):
             ebv_fit=params_fit['ebv'] if params_fit is not None and 'ebv' in params_fit else None,
             a_fit=a_fit,
             match=match,
+            append_correction=append_correction,
             apply_correction=apply_correction)

@@ -138,7 +138,7 @@ class TempFit():
     are then scaled and biased to be close to unity to mitigate numeric errors during optimization.
     """
 
-    RV_SCALE_DEFAULT = 10.0
+    RV_SCALE_DEFAULT = 1.0
     RV_BIAS_DEFAULT = 0.0
 
     def __init__(
@@ -207,7 +207,7 @@ class TempFit():
             self.error_softening = None     # Soften the flux error to mitigate the effect of underestimated errors and outliers
 
             self.max_iter = 1000            # Maximum number of iterations of the optimization algorithm
-            self.ftol = 1e-12
+            self.ftol = 1e-14
 
             self.mcmc_walkers = 10          # Number of parallel walkers
             self.mcmc_burnin = 100          # Number of burn-in iterations
@@ -266,7 +266,7 @@ class TempFit():
         Reset the state of the object
         """
 
-        self.template_cache = ReadOnlyCache(max_size=100)
+        self.template_cache = ReadOnlyCache(max_size=1000)
 
         if self.correction_model is not None:
             self.correction_model.reset()
@@ -341,8 +341,8 @@ class TempFit():
         self.rv_bounds = [rv.min, rv.max]           # Find RV between these bounds
         self.rv_prior = rv.get_dist()
         self.rv_step = rv.generate_step_size(step_size_factor=0.1)     # RV step size for RV guess, MCMC sampling, etc.
-        self.rv_scale = self.RV_SCALE_DEFAULT        
-        self.rv_bias = self.RV_BIAS_DEFAULT
+        self.rv_scale = rv.scale if rv.has_scale() else self.RV_SCALE_DEFAULT
+        self.rv_bias = rv.bias if rv.has_bias() else self.RV_BIAS_DEFAULT
 
         self.amplitude_per_arm = get_arg('amplitude_per_arm', self.amplitude_per_arm, args)
         self.amplitude_per_fiber = get_arg('amplitude_per_fiber', self.amplitude_per_fiber, args)
@@ -2807,6 +2807,7 @@ class TempFit():
             ebv_fit=None,
             a_fit=None,
             match=None,
+            append_correction=True,
             apply_correction=True):
         
         """
@@ -2832,6 +2833,8 @@ class TempFit():
             the observed flux. If 'template', the correction model is applied to the observed
             spectra so that they match the template. If None, the correction model is just appended
             to the spectra and templates but not applied.
+        append_correction : bool
+            If True, append the correction model to the spectra.
         apply_correction : bool
             If True and `match` is 'template', the correction model is applied to the observed
             spectra so that they match the template. If True and `match` is 'spectrum', the correction
@@ -2848,31 +2851,33 @@ class TempFit():
         # pp_spec.flux is observed flux scaled to unity and pp_temp.flux is scaled to unity.
 
         # Append the correction model to the original spectra but do not change the flux
-        self.correction_model.append_model(
-            spectra,
-            corrections,
-            correction_masks,
-            apply_mask=False,
-            normalization=None,
-            apply_normalization=False
-        )
+        if append_correction:
+            self.correction_model.append_model(
+                spectra,
+                corrections,
+                correction_masks,
+                apply_mask=False,
+                normalization=None,
+                apply_normalization=False
+            )
         
         # Append the flux correction to the templates so that they match the observed flux but
         # do not actually change the flux
-        self.correction_model.append_model(
-            state.pp_temp,
-            corrections,
-            correction_masks,
-            apply_mask=False,
-            normalization=None,
-            apply_normalization=False
-        )
+        if append_correction:
+            self.correction_model.append_model(
+                state.pp_temp,
+                corrections,
+                correction_masks,
+                apply_mask=False,
+                normalization=None,
+                apply_normalization=False
+            )
 
         if self.extinction_model is not None:
             self.extinction_model.append_model(spectra, ebv_fit)
             # TODO: set mask bit
 
-        if apply_correction:
+        if append_correction and apply_correction:
             if match is None:
                 # Only append the correction model, do not scale or correct the flux
                 pass
