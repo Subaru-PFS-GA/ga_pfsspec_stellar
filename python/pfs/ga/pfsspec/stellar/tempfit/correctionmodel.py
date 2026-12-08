@@ -76,7 +76,7 @@ class CorrectionModel():
                     self._append_model_impl(spec, corr, normalization, apply_normalization=apply_normalization)
                     
                     if mask is not None and apply_mask:
-                        self.tempfit.append_mask(spec, mask, mask_bits=mask_bit)
+                        spec.append_mask(mask, mask_bits=mask_bit)
 
     def apply_correction(self, spectra, template=False):
 
