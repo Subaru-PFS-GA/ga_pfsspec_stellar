@@ -38,7 +38,7 @@ class TestSpectrum(StellarTestBase):
         res = FluxConservingResampler()
 
         spec = self.get_test_spectrum()
-        spec.mask = np.arange(spec.wave.shape[0], dtype=np.int64)       # fake mask
+        spec.mask = np.arange(spec.wave.shape[0], dtype=np.int32)       # fake mask
         spec.plot()
 
         nwave = np.arange(3800, 6500, 2.7) + 2.7 / 2
@@ -52,7 +52,7 @@ class TestSpectrum(StellarTestBase):
 
     def test_zero_mask(self):
         spec = self.get_test_spectrum()
-        spec.mask = np.arange(spec.wave.shape[0], dtype=np.int64)       # fake mask
+        spec.mask = np.arange(spec.wave.shape[0], dtype=np.int32)       # fake mask
         spec.plot()
 
         spec.mask = np.zeros(spec.wave.shape)
