@@ -1287,7 +1287,8 @@ class TempFit():
         # Flux error
         if self.use_error and spec.flux_err is not None:
             mask &= ~np.isnan(spec.flux_err)
-            mask &= (spec.flux_err / spec.flux) > 1e-5
+            with np.errstate(divide='ignore', invalid='ignore'):
+                mask &= (spec.flux_err / spec.flux) > 1e-5
 
         return mask
 
