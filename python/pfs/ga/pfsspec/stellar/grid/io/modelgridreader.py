@@ -1,9 +1,11 @@
 import os
 import glob
 import time
+import numpy as np
 
 from pfs.ga.pfsspec.core.setup_logger import logger
 from pfs.ga.pfsspec.core.grid.io import GridReader
+from pfs.ga.pfsspec.core.util.math import round_mantissa
 
 class ModelGridReader(GridReader):
 
@@ -17,11 +19,19 @@ class ModelGridReader(GridReader):
             self.pipeline = None
             self.path = None
             self.files = None
+
+            self.values = None              # Names of spectrum vectors to store, None for grid default
+            self.dtype = 'float64'          # Data type of the stored spectrum vectors
+            self.round_bits = None          # Number of mantissa bits to keep, None for no rounding
         else:
             self.reader = orig.reader
             self.pipeline = orig.pipeline
             self.path = orig.path
             self.files = None
+
+            self.values = orig.values
+            self.dtype = orig.dtype
+            self.round_bits = orig.round_bits
 
     def add_subparsers(self, configurations, parser):
         # Register pipeline subparsers
@@ -43,6 +53,10 @@ class ModelGridReader(GridReader):
     def add_args(self, parser, config):
         super().add_args(parser, config)
 
+        parser.add_argument('--values', type=str, nargs='+', help='Spectrum vectors to store, such as flux, cont or line.\n')
+        parser.add_argument('--dtype', type=str, choices=['float32', 'float64'], help='Data type of the stored spectrum vectors.\n')
+        parser.add_argument('--round-bits', type=int, help='Round stored spectrum vectors to this many mantissa bits.\n')
+
         # Add spectrum reader parameters
         reader = self.create_reader(None, None)
         reader.add_args(parser)
@@ -53,6 +67,13 @@ class ModelGridReader(GridReader):
 
     def init_from_args(self, script, config, args):
         super().init_from_args(script, config, args)
+
+        self.values = self.get_arg('values', self.values, args)
+        self.dtype = self.get_arg('dtype', self.dtype, args)
+        self.round_bits = self.get_arg('round_bits', self.round_bits, args)
+
+        if self.round_bits is not None and self.round_bits < 1:
+            raise ValueError('--round-bits must be a positive number.')
 
         self.pipeline = config['pipelines'][args[self.CONFIG_PIPELINE]]()
         self.pipeline.init_from_args(config, args)
@@ -67,6 +88,14 @@ class ModelGridReader(GridReader):
 
             self.grid.config.chunking = self.chunking
             self.grid.config.compression = self.compression
+            self.grid.config.value_dtype = np.dtype(self.dtype)
+
+            if self.values is not None:
+                # The value arrays are already registered at this point so create the
+                # underlying grid again with the requested ones only
+                self.grid.config.value_names = list(self.values)
+                self.grid.grid = self.grid.create_grid(type(self.grid.grid))
+                self.grid.grid.preload_arrays = self.preload_arrays
 
             if self.pipeline.wave is not None and self.pipeline.wave_lin or self.pipeline.wave_log:
                 self.grid.is_wave_regular = True
@@ -86,8 +115,10 @@ class ModelGridReader(GridReader):
                 try:
                     spec = self.reader.read(fn)
                     spec.set_params(params)
+                    self.drop_values(spec)
                     if self.pipeline is not None:
                         self.pipeline.run(spec, **params)
+                    self.convert_values(spec)
                     params = spec.get_params()
                     return index, params, spec
                 except Exception as e:
@@ -113,10 +144,36 @@ class ModelGridReader(GridReader):
 
         return index, params, spec
 
+    def drop_values(self, spec):
+        """
+        Drop the model vectors that won't be stored so that the pipeline doesn't process
+        them. The flux is always kept because the pipeline steps rely on it.
+        """
+
+        for name in spec.MODEL_VECTORS + spec.LINE_VECTORS:
+            if name not in self.grid.config.value_names:
+                setattr(spec, name, None)
+
+    def convert_values(self, spec):
+        """
+        Round the vectors to be stored and convert them to the data type of the grid.
+        The wavelength vectors are never converted.
+        """
+
+        for name in self.grid.config.value_names:
+            value = getattr(spec, name)
+            if value is not None:
+                if self.round_bits is not None:
+                    value = round_mantissa(value, self.round_bits)
+                setattr(spec, name, value.astype(self.grid.config.value_dtype))
+
     def store_item(self, res):
         if res is not None:
             index, params, spec = res
-            self.grid.set_flux_at(index, spec.flux, cont=spec.cont, line=spec.line)
+            for name in self.grid.config.value_names:
+                value = getattr(spec, name)
+                if value is not None:
+                    self.grid.grid.set_value_at(name, index, value)
 
     def create_grid(self):
         raise NotImplementedError()
@@ -192,6 +249,12 @@ class ModelGridReader(GridReader):
         if self.pipeline is not None:
             self.pipeline.run(spec)
 
+        # Verify that the spectra have all vectors that were explicitly requested
+        if self.values is not None:
+            missing = [ name for name in self.values if getattr(spec, name, None) is None ]
+            if len(missing) > 0:
+                raise ValueError(f"Spectrum vectors {missing} requested with --values are not available in the models.")
+
         logger.info('Found spectrum with {} wavelength elements.'.format(spec.wave.shape))
 
         return None, spec.wave, spec.wave_edges, spec.is_wave_regular, spec.is_wave_lin, spec.is_wave_log, spec.is_wave_vacuum
@@ -203,6 +266,11 @@ class ModelGridReader(GridReader):
             if self.grid.preload_arrays:
                 raise NotImplementedError("Can only resume import when preload_arrays is False.")
             self.grid.load(fn, format='h5')
+
+            # The arrays are allocated when the import is started, these cannot be changed later
+            stored = set(self.grid.grid.enum_values())
+            if stored != set(self.grid.config.value_names):
+                raise ValueError(f"The existing file stores {sorted(stored)}, set --values accordingly to resume the import.")
         else:          
             # Force creating output file for direct hdf5 writing
             self.grid.save(fn, format='h5')

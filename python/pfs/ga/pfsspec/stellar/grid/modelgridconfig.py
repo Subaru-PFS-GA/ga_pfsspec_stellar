@@ -24,12 +24,16 @@ class ModelGridConfig(GridConfig):
         if isinstance(orig, ModelGridConfig):
             self.chunking = orig.chunking
             self.compression = orig.compression
+            self.value_names = list(orig.value_names)
+            self.value_dtype = orig.value_dtype
             self.continuum_model_type = orig.continuum_model_type
             self.normalized = normalized if normalized is not None else orig.normalized
             self.pca = pca if pca is not None else orig.pca
         else:
             self.chunking = 'none'
             self.compression = 'none'
+            self.value_names = ['flux', 'cont']     # Spectrum vectors stored in the grid
+            self.value_dtype = float                # Data type of the stored spectrum vectors
             self.continuum_model_type = None
             self.normalized = normalized
             self.pca = pca
@@ -50,15 +54,15 @@ class ModelGridConfig(GridConfig):
         grid.init_axis('log_g')
 
     def init_values(self, grid):
-        grid.init_value('flux', pca=self.pca)
-        grid.init_value('cont', pca=self.pca)
+        for name in self.value_names:
+            grid.init_value(name, pca=self.pca)
 
     def allocate_values(self, grid, wave, wave_edges=None):
         if self.pca is not None and self.pca:
             raise NotImplementedError()
         else:
-            grid.allocate_value('flux', wave.shape, dtype=float)
-            grid.allocate_value('cont', wave.shape, dtype=float)
+            for name in self.value_names:
+                grid.allocate_value(name, wave.shape, dtype=self.value_dtype)
 
     def create_spectrum(self):
         return ModelSpectrum()
@@ -81,7 +85,7 @@ class ModelGridConfig(GridConfig):
         #   in memory along the entire interpolation axis
 
         # The shape of the spectrum grid is (param1, param2, wave)
-        if name in grid.values and name in ['flux', 'cont', 'line']:
+        if name in grid.values and name in self.value_names:
             if self.chunking == 'granular':
                 newshape = []
                 # Keep neighboring 3 models together in every direction
@@ -101,7 +105,7 @@ class ModelGridConfig(GridConfig):
         return None
 
     def get_compression(self, grid, name, shape, s=None):
-        if name in grid.values and name in ['flux', 'cont', 'line']:
+        if name in grid.values and name in self.value_names and self.compression != 'none':
             return self.compression
         
         return None

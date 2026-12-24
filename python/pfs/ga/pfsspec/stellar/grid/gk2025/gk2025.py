@@ -47,14 +47,9 @@ class GK2025(ModelGridConfig):
 
     def init_values(self, grid):
         super().init_values(grid)
-        grid.init_value('line', pca=self.pca)
       
     def allocate_values(self, grid, wave, wave_edges=None):
         super().allocate_values(grid, wave, wave_edges=wave_edges)
-        if self.pca is not None and self.pca:
-            raise NotImplementedError()
-        else:
-            grid.allocate_value('line', wave.shape, dtype=float)
 
     def get_chunk_shape(self, grid, name, shape, s=None):
         return super().get_chunk_shape(grid, name, shape, s)
