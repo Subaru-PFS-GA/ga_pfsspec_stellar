@@ -72,9 +72,10 @@ class GK2025SpectrumReader(SpectrumReader):
 
         if self.wave_lim is not None:
             filt = (self.wave_lim[0] <= self.wave) & (self.wave <= self.wave_lim[1])
-            filt_edges = np.zeros_like(filt, dtype=bool)
+            # There is one more edge than wavelength bins, keep both edges of each bin
+            filt_edges = np.zeros_like(self.wave_edges, dtype=bool)
             filt_edges[:-1] |= filt
-            filt_edges[1:] |= filt     
+            filt_edges[1:] |= filt
         else:
             filt = slice(None)
             filt_edges = slice(None)
