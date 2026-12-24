@@ -183,7 +183,7 @@ class ModelGrid(PfsObject):
             # Set the cache size according to the number of grid points surrounding a grid cell
             ndim = len(grid.array_grid.get_shape())
             corners = 2 ** ndim
-            grid.array_grid.value_cache = ReadOnlyCache(max_size=50 * corners, auto_flush_after=20 * corners)
+            grid.array_grid.value_cache = ReadOnlyCache(max_size=80 * corners, auto_flush_after=20 * corners)
         
         if args is not None:
             grid.init_from_args(args, slice_from_args=slice_from_args)
