@@ -123,7 +123,7 @@ class ModelGrid(PfsObject):
             self.psf = orig.psf
 
     @classmethod
-    def from_file(cls, filename, preload_arrays=False, mmap_arrays=False, cache_values=True, args=None, slice_from_args=True):
+    def from_file(cls, filename, preload_arrays=False, mmap_arrays=False, cache_values=True, args=None, slice_from_args=True, keep_open=False):
         """
         Initializes a model grid from an HDF5 file by figuring out what configuration
         and grid type to be used. This includes the config class, PCA and RBF.
@@ -142,6 +142,9 @@ class ModelGrid(PfsObject):
             Arguments to initialize the grid
         slice_from_args : bool
             Use arguments to slice the grid
+        keep_open : bool
+            Keep the HDF5 file open for reading instead of reopening it for every
+            read. The file must not be modified while it is open.
 
         Returns
         -------
@@ -178,6 +181,7 @@ class ModelGrid(PfsObject):
         grid = modelgrid_type(modelgrid_config_type(pca=is_pca), grid_type)
         grid.preload_arrays = preload_arrays
         grid.mmap_arrays = mmap_arrays
+        grid.keep_open = keep_open
 
         if cache_values and grid.array_grid is not None:
             # Set the cache size according to the number of grid points surrounding a grid cell
@@ -207,6 +211,16 @@ class ModelGrid(PfsObject):
     @mmap_arrays.setter
     def mmap_arrays(self, value):
         self.grid.mmap_arrays = value
+
+    @property
+    def keep_open(self):
+        return self._hdf5_keep_open
+
+    @keep_open.setter
+    def keep_open(self, value):
+        # Set on the underlying grid too because it reads the values from the same file
+        PfsObject.keep_open.fset(self, value)
+        self.grid.keep_open = value
 
     @property
     def array_grid(self):
