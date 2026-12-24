@@ -1474,11 +1474,14 @@ class ModelGridTempFit(TempFit):
             raise Exception(f"Invalid starting point for template fitting. Are the parameters {all_params} outside the grid?")
         
         if self.trace is not None:
-            # When tracing, evaluate the log likelihood at each iteration of
-            # the optimization to verify the convergence
-            def callback(x):
-                x = x * state.scale + state.bias
-                log_L = state.log_L_fun(x)
+            # When tracing, record the log likelihood at each iteration of the
+            # optimization to verify the convergence. The parameter must be named
+            # `intermediate_result` so that scipy passes the current point and the
+            # objective value it has already calculated, instead of just `x`, which
+            # would require evaluating the likelihood again.
+            def callback(intermediate_result):
+                x = intermediate_result.x * state.scale + state.bias
+                log_L = -intermediate_result.fun                        # llh returns -log L
 
                 if state.rv_fixed:
                     params = state.unpack_params(x)
@@ -1610,10 +1613,12 @@ class ModelGridTempFit(TempFit):
 
 
         if self.trace is not None:
-            # When tracing, evaluate the log likelihood at each iteration of
-            # the optimization to verify the convergence
-            def callback(x):
-                log_L = log_L_fun(x)
+            # When tracing, record the log likelihood at each iteration of the
+            # optimization to verify the convergence. See `run_ml` for why the
+            # parameter is named `intermediate_result`.
+            def callback(intermediate_result):
+                x = intermediate_result.x
+                log_L = -intermediate_result.fun                        # llh returns -log L
                 rv = unpack_params(x)
                 params = state.params_fit
                 self.trace.on_fit_rv_iter(rv, params, log_L, state.log_L_fun)
