@@ -178,10 +178,16 @@ class ModelGrid(PfsObject):
         grid = modelgrid_type(modelgrid_config_type(pca=is_pca), grid_type)
         grid.preload_arrays = preload_arrays
         grid.mmap_arrays = mmap_arrays
+
         if cache_values and grid.array_grid is not None:
-            grid.array_grid.value_cache = ReadOnlyCache()
+            # Set the cache size according to the number of grid points surrounding a grid cell
+            ndim = len(grid.array_grid.get_shape())
+            corners = 2 ** ndim
+            grid.array_grid.value_cache = ReadOnlyCache(max_size=50 * corners, auto_flush_after=20 * corners)
+        
         if args is not None:
             grid.init_from_args(args, slice_from_args=slice_from_args)
+        
         grid.load(filename, format='h5')
 
         return grid
