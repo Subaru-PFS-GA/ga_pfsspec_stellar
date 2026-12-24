@@ -1628,7 +1628,12 @@ class ModelGridTempFit(TempFit):
         # Call the optimizer
         flags = 0
 
-        with Timer(f'Starting polishing RV with L-BFGS-B and {x_0.size} parameter(s).', logger=logger, level=logging.INFO):
+        # With a single parameter, Powell's method reduces to a bounded Brent line search.
+        # With finite RV bounds, SciPy runs the line search with an absolute tolerance of
+        # xtol, i.e. in km/s. The relative ftol stops the outer iteration; much below 1e-8
+        # it would chase the numerical noise of log L (~1e4 in magnitude) and only add
+        # function evaluations.
+        with Timer(f'Starting polishing RV with Powell and {x_0.size} parameter(s).', logger=logger, level=logging.INFO):
             out = minimize(llh,
                            x0=x_0,
                            bounds=bounds,
@@ -1636,7 +1641,8 @@ class ModelGridTempFit(TempFit):
                            callback=callback,
                            options=dict(
                                maxiter=self.max_iter,
-                               ftol=1e-10,
+                               xtol=1e-3,
+                               ftol=1e-8,
                             ))
 
         # with Timer(f'Starting polishing RV with bounded scalar optimization.', logger=logger, level=logging.INFO):
