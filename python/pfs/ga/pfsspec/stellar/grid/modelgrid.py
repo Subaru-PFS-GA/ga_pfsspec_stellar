@@ -869,17 +869,19 @@ class ModelGrid(PfsObject):
         # be cached by the ArrayGrid and reused in further interpolations
 
         psf = psf if psf is not None else self.psf
-        if psf is not None:
-            cache_key_prefix = (psf,)
-            def pre_process(value):
+        cache_key_prefix = (np.float64, psf)
+
+        def pre_process(value):
+            # Grids can be stored in single precision but all calculations are done in double
+            value = value.astype(np.float64, copy=False)
+
+            if psf is not None:
                 # TODO: Use wave limits
                 wave, _, _ = self.get_wave(s=wlim)
                 _, vv, _, shift = psf.convolve(wave, values=[ value ], errors=[], size=None, normalize=True)
                 value[shift:-shift] = vv[0]
-                return value
-        else:
-            cache_key_prefix = ()
-            pre_process = None
+            
+            return value
 
         return cache_key_prefix, pre_process
 
