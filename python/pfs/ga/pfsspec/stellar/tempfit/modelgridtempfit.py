@@ -348,13 +348,12 @@ class ModelGridTempFit(TempFit):
                     # Check if the fluxes are available
                     if band2 in fluxes[instrument]:
                         # Find the template that covers the band
-                        if temp is not None and grid is self.synthmag_grids[instrument][band2]:
-                            # If the template is from the same grid and covers the filter, reuse it
+                        if temp is not None:
+                            # Only reuse the template if it is from the same grid and covers the filter
                             filter = self.synthmag_filters[instrument][band2]
-                            if temp.wave[0] < filter.wave[0] and temp.wave[-1] > filter.wave[-1]:
-                                # Reuse the same template
-                                pass
-                            else:
+                            if grid is not self.synthmag_grids[instrument][band2] or \
+                               temp.wave[0] >= filter.wave[0] or temp.wave[-1] <= filter.wave[-1]:
+                                
                                 temp = None
                         
                         if temp is None:
@@ -383,13 +382,14 @@ class ModelGridTempFit(TempFit):
                                     # if rv is not None:
                                     #     temp.set_rv(rv)
 
+                        # Skip bands without a template and pair up the ones next to them instead
                         if temp is not None:
                             templates[band2] = temp
 
-                        if band1 is not None:
-                            colors.append((band1, band2))
+                            if band1 is not None:
+                                colors.append((band1, band2))
 
-                        band1 = band2
+                            band1 = band2
 
                 # For each band, calculate the synthetic flux
                 # TODO: move this elsewhere and possibly optimize
