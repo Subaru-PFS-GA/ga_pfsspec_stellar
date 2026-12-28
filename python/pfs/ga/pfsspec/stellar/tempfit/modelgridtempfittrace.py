@@ -122,6 +122,7 @@ class ModelGridTempFitTrace(TempFitTrace):
                                   npages=1, nrows=nparam, ncols=nparam,
                                   page_options=dict(
                                       page_size=(8.0, 11.0),
+                                      margins=(0.7, 0.5, 0.5, 0.5),
                                       gutters=(0.15, 0.15)   
                                   ))
 
@@ -193,7 +194,9 @@ class ModelGridTempFitTrace(TempFitTrace):
         f = self.get_diagram_page(key, npages=1, nrows=1, ncols=1,
                                   title=title,
                                   page_options=dict(
-                                      page_size=(4, 4)
+                                      page_size=(4, 4),
+                                      diagram_size=(3, 3),
+                                      margins=(0.7, 0.3, 0.5, 0.5)
                                   ))
 
         labels = list(params.keys())
