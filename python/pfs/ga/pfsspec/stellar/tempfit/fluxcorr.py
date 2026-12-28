@@ -264,7 +264,7 @@ class FluxCorr(CorrectionModel):
         # Evaluate the basis functions or look them up in the cache
         bases, basis_size, model_masks, basis_masks = self.get_flux_corr_basis(pp_spec)
 
-        mask = {arm: [] for arm in pp_spec}
+        mask = { arm: [ None ] * len(pp_spec[arm]) for arm in pp_spec }
         for arm, ei, mi, spec in self.tempfit.enumerate_spectra(pp_spec,
                                                                 per_arm=False, per_exp=False,
                                                                 include_none=False,
@@ -277,7 +277,7 @@ class FluxCorr(CorrectionModel):
             basis_mask = basis_masks[arm][ei]
 
             # Combine masks
-            mask[arm].append(spec.mask & temp.mask & basis_mask)
+            mask[arm][ei] = spec.mask & temp.mask & basis_mask
 
         return mask
 
