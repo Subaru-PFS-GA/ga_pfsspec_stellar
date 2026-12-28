@@ -159,6 +159,29 @@ class ContNorm(CorrectionModel):
 
         return log_L
     
+    def get_fit_mask(self, state, pp_spec, pp_temp):
+        """
+        Return the mask of the pixels used in the fit for each arm and exposure.
+        The value is None for the exposures that are not included in the fit.
+        """
+
+        # NOTE: this should be consistent with eval_log_L
+
+        # The continuum mask is only available after fitting the continuum
+        _, _, cont_masks = self.fit_continuum(pp_spec, pp_temp)
+
+        mask = { arm: [ None ] * len(pp_spec[arm]) for arm in pp_spec }
+        for arm, ei, mi, spec in self.tempfit.enumerate_spectra(pp_spec,
+                                                                per_arm=False, per_exp=False,
+                                                                include_none=False,
+                                                                include_masked=False,
+                                                                mask_bits=self.tempfit.mask_bits):
+
+            # Combine masks
+            mask[arm][ei] = cont_masks[arm][ei] & spec.mask & pp_temp[arm][ei].mask
+
+        return mask
+
     def fit_continuum(self, pp_spec, pp_temp):
         """
         Fit the continuum model to the ratio of the spectra and the templates or,
