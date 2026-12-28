@@ -434,6 +434,7 @@ class ModelGridTempFit(TempFit):
         params_bounds = params_bounds if params_bounds is not None else state.params_bounds
         params_fixed = params_fixed if params_fixed is not None else state.params_fixed
 
+        params_fixed = params_fixed if params_fixed is not None else {}
         params_free = self.determine_free_params(params_fixed)
 
         # Initialize flux correction or continuum models for each arm and exposure
@@ -1084,7 +1085,7 @@ class ModelGridTempFit(TempFit):
             raise NotImplementedError()
 
         if state.params_fixed is None:
-            state.params_fixed = []
+            state.params_fixed = {}
 
         # Determine the list of free parameters
         state.params_free = self.determine_free_params(state.params_fixed)

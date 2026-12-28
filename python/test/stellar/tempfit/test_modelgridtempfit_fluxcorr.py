@@ -471,7 +471,6 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
                     'C_M': params_0['C_M'],
                     'C': params_0['C'],
                 },
-                params_fixed={},
                 params_bounds={
                     'M_H': (params_0['M_H'] - 1.0, params_0['M_H'] + 1.0),
                     'log_g': (params_0['log_g'] - 1.0, params_0['log_g'] + 1.0),
