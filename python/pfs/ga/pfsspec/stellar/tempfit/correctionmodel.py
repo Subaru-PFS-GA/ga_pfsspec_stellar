@@ -32,7 +32,7 @@ class CorrectionModel():
     def eval_correction(self, state, pp_specs, pp_temps, a=None):
         raise NotImplementedError()
 
-    def get_fit_masks(self, state, pp_spec, pp_temp):
+    def get_fit_mask(self, state, pp_spec, pp_temp):
         raise NotImplementedError()
 
     def append_model(self, spectra, corrections, correction_masks, normalization,

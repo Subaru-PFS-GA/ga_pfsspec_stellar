@@ -2026,9 +2026,6 @@ class ModelGridTempFit(TempFit):
 
         # TODO: It works for multiple exposures but it doesn't make too much sense
 
-        # TODO: check if not using the wave mask in the jacobian actually works,
-        #       otherwise mask the jacobian and then fill the holes with nans
-
         (rv_0, rv_fixed, rv_step,
          params_0, params_fixed, params_steps, params_free,
          state.jac_params, mode) = self.get_params_for_diff(state)
@@ -2043,139 +2040,65 @@ class ModelGridTempFit(TempFit):
             params_0, state.params_priors, params_fixed=params_fixed, params_free=params_free,
             mode=mode)
 
-        # Get the model at the center, this should set pp_spec and pp_temp
-        ss_0, tt_0 = self.append_corrections_and_templates(
-                    state,
-                    state.spectra,
-                    templates=None,
-                    rv_fit=state.rv_fit,
-                    params_fit=state.params_fit,
-                    a_fit=None,
-                    match='spectrum',
-                    apply_correction=True)
+        def eval_model(rv, params):
+            ss, tt = self.append_corrections_and_templates(
+                state,
+                state.spectra,
+                templates=None,
+                rv_fit=rv,
+                params_fit=params,
+                a_fit=None,
+                match='spectrum',
+                apply_correction=True)
 
-        # Compute the mask for each arm and exposure
-        fit_mask = self.correction_model.get_fit_mask(state, state.pp_spec, state.pp_temp)
+            return tt
 
-        # Combine the mask and create an exposure mask to extract the individual
-        # pixels into exposures again
-        wave_mask = []
-        exp_mask = []
-        ii = 0
-        for arm, ei, mi, spec in self.enumerate_spectra(
-            tt_0,
-            per_arm=False, per_exp=False,
-            include_none=False,
-            include_masked=False,
-            mask_bits=self.mask_bits):
-
-            wave_mask.append(fit_mask[arm][ei])
-            exp_mask.append(np.full(fit_mask[arm][ei].shape, ii))
-            ii += 1
-
-        wave_mask = np.concatenate(wave_mask)
-        exp_mask = np.concatenate(exp_mask)
-
-        def get_model_flux(rv, params):
-            flux = []
-
+        def try_eval_model(rv, params):
             # Catch the case when the model is not available (outside the grid)
             # TODO: try to handle this by limiting the list of parameters
             try:
-                ss, tt = self.append_corrections_and_templates(
-                    state,
-                    state.spectra,
-                    templates=None,
-                    rv_fit=rv,
-                    params_fit=params,
-                    a_fit=None,
-                    match='spectrum',
-                    apply_correction=True)
-
-                # Concatenate all non-masked pixels from all spectra into a single array
-                for arm, ei, mi, spec in self.enumerate_spectra(
-                    tt,
-                    per_arm=False, per_exp=False,
-                    include_none=False,
-                    include_masked=False,
-                    mask_bits=self.mask_bits
-                ):
-
-                    if normalize_continuum and spec.line is not None:
-                        flux.append(spec.line)
-                    elif normalize_continuum and spec.cont is not None:
-                        flux.append((spec.flux / spec.cont))
-                    elif normalize_continuum:
-                        raise ValueError("Cannot normalize continuum: both line and cont are None.")
-                    else:
-                        flux.append(spec.flux)  # Append all pixels
+                return eval_model(rv, params)
             except ValueError:
-                # Missing template, return all nans
-                for arm, ei, mi, spec in self.enumerate_spectra(state.spectra,
-                                        per_arm=False, per_exp=False,
-                                        include_none=False,
-                                        include_masked=False,
-                                        mask_bits=self.mask_bits):
-
-                    flux.append(np.full_like(spec.flux, np.nan))
-            
-            return np.concatenate(flux)
+                return None
 
         if mode == 'params_rv':
-            def f(params_rv):
+            def get_model(params_rv):
                 params, rv = unpack_params(params_rv)
                 params.update(params_fixed)
-                return get_model_flux(rv, params)
+                return try_eval_model(rv, params)
 
+            x_0 = pack_params(state.params_fit, state.rv_fit)[0]
             steps = pack_params(
                 { p: params_steps[p] for p in params_steps if p in state.jac_params},
                 rv_step
             )
         elif mode == 'params':
-            def f(params):
+            def get_model(params):
                 params = unpack_params(params)
                 params.update(params_fixed)
-                return get_model_flux(rv_0, params)
+                return try_eval_model(rv_0, params)
         
+            x_0 = pack_params(state.params_fit)[0]
             steps = pack_params(
                 { p: params_steps[p] for p in params_steps if p in state.jac_params},
             )
         elif mode == 'rv':
-            def f(rv):
-                return get_model_flux(rv, params_fixed)
+            def get_model(rv):
+                return try_eval_model(rv, params_fixed)
 
+            x_0 = pack_params(state.rv_fit)[0]
             steps = pack_params(
                 rv_step
             )
         else:
             raise ValueError(f"Unknown mode `{mode}` for Jacobian calculation.")
-    
-        if mode == 'params_rv':
-            x_0 = pack_params(state.params_fit, state.rv_fit)[0]
-        elif mode == 'params':
-            x_0 = pack_params(state.params_fit)[0]
-        else:
-            x_0 = pack_params(state.rv_fit)[0]
 
-        d_f = nd.Jacobian(f, method='central', order=2, step=steps[0])
-        jac = d_f(x_0)
-
-        # Unpack the Jacobian into a dict of list of arrays 
-        state.jac = {}
-        ii = 0
-        for arm, ei, mi, spec in self.enumerate_spectra(
-            state.spectra,
-            per_arm=False, per_exp=False,
-            include_none=False,
-            include_masked=False,
-            mask_bits=self.mask_bits):
-
-            if arm not in state.jac:
-                state.jac[arm] = []
-
-            state.jac[arm].append(jac[exp_mask == ii])
-
-            ii += 1
+        # Evaluating the model at the center sets pp_spec and pp_temp
+        state.jac = self._calculate_jac(
+            state,
+            eval_model(state.rv_fit, state.params_fit), get_model, x_0,
+            normalize_continuum=normalize_continuum,
+            method='central', order=2, step=steps[0])
 
         return ModelGridTempFitResults.from_state(state), state
 

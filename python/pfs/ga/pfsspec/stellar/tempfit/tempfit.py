@@ -2664,36 +2664,7 @@ class TempFit():
 
         if not state.rv_fixed:
 
-            # Evaluate the model once to initialize pp_temp and expose arm/exposure layout.
-            ss_0, tt_0 = self.append_corrections_and_templates(
-                state,
-                state.spectra, state.templates,
-                state.rv_fit, a_fit=state.a_fit,
-                match='spectrum',
-                apply_correction=True)
-
-            fit_mask = self.correction_model.get_fit_mask(state, state.pp_spec, state.pp_temp)
-
-            # Build an exposure index mask aligned with the flattened model vector so the
-            # Jacobian can be unpacked back into arm/exposure arrays.
-            wave_mask = []
-            exp_mask = []
-            ii = 0
-            for arm, ei, mi, spec in self.enumerate_spectra(
-                tt_0,
-                per_arm=False, per_exp=False,
-                include_none=False,
-                include_masked=False,
-                mask_bits=self.mask_bits):
-
-                wave_mask.append(fit_mask[arm][ei])
-                exp_mask.append(np.full(fit_mask[arm][ei].shape, ii))
-                ii += 1
-
-            wave_mask = np.concatenate(wave_mask)
-            exp_mask = np.concatenate(exp_mask)
-
-            def get_model_flux(rv):
+            def get_model(rv):
                 ss, tt = self.append_corrections_and_templates(
                     state,
                     state.spectra, state.templates,
@@ -2701,56 +2672,109 @@ class TempFit():
                     match='spectrum',
                     apply_correction=True)
 
-                flux = []
-                for arm, ei, mi, spec in self.enumerate_spectra(
-                    tt,
-                    per_arm=False, per_exp=False,
-                    include_none=False,
-                    include_masked=False,
-                    mask_bits=self.mask_bits
-                ):
-
-                    if normalize_continuum and spec.line is not None:
-                        flux.append(spec.line)
-                    elif normalize_continuum and spec.cont is not None:
-                        flux.append(((spec.flux / spec.cont)))
-                    elif normalize_continuum:
-                        raise ValueError("Cannot normalize continuum: both line and cont are None.")
-                    else:
-                        flux.append(spec.flux)  # Append all pixels
-
-                return np.concatenate(flux)
-
-            def f(rv):
-                return get_model_flux(rv)
+                return tt
 
             # if state.rv_step is None:
             #     step = 0.01 * state.rv_fit
             # else:
             #     step = state.rv_step
 
-            d_f = nd.Jacobian(f)
-            jac = d_f(state.rv_fit)
+            state.jac = self._calculate_jac(
+                state,
+                get_model(state.rv_fit), get_model, state.rv_fit,
+                normalize_continuum=normalize_continuum)
             state.jac_params = [ 'v_los' ]  # RV is the only parameter in the Jacobian
 
-            # Unpack the Jacobian into a dict of list of arrays per arm and exposure,
-            # matching ModelGridTempFit output format.
-            state.jac = {}
-            ii = 0
-            for arm, ei, mi, spec in self.enumerate_spectra(
-                state.spectra,
+        return TempFitResults.from_state(state), state
+
+    def _calculate_jac(self, state, tt_0, get_model, x_0, normalize_continuum=False, **kwargs):
+        """
+        Calculate the Jacobian of the model flux numerically and unpack it into
+        arms and exposures.
+
+        Parameters
+        ----------
+        state : TempFitState
+            State of the fit. `pp_spec` and `pp_temp` must already be set by evaluating
+            the model at the best fit parameters.
+        tt_0 : dict of list of Spectrum
+            Model evaluated at the best fit parameters.
+        get_model : callable
+            Function that evaluates the model at a parameter vector. Returns the
+            corrected templates as a dict of lists, or None if the model is not
+            available, in which case the flux is substituted with NaNs.
+        x_0 : float or ndarray
+            Packed best fit parameters, where the Jacobian is evaluated.
+        normalize_continuum : bool
+            If True, calculate the Jacobian of the continuum-normalized flux.
+        **kwargs
+            Additional arguments passed to `numdifftools.Jacobian`.
+
+        Returns
+        -------
+        jac : dict of list of ndarray
+            Jacobian for each arm and exposure, in the shape of [wave, params]. All
+            pixels are included, regardless of the mask.
+        """
+
+        # TODO: check if not using the wave mask in the jacobian actually works,
+        #       otherwise mask the jacobian and then fill the holes with nans
+
+        def enumerate_exposures(spectra):
+            return self.enumerate_spectra(
+                spectra,
                 per_arm=False, per_exp=False,
                 include_none=False,
                 include_masked=False,
-                mask_bits=self.mask_bits):
+                mask_bits=self.mask_bits)
 
-                if arm not in state.jac:
-                    state.jac[arm] = []
+        # Compute the mask for each arm and exposure
+        fit_mask = self.correction_model.get_fit_mask(state, state.pp_spec, state.pp_temp)
 
-                state.jac[arm].append(jac[exp_mask == ii])
-                ii += 1
+        # Combine the mask and create an exposure mask to extract the individual
+        # pixels into exposures again
+        wave_mask = []
+        exp_mask = []
+        for ii, (arm, ei, mi, spec) in enumerate(enumerate_exposures(tt_0)):
+            wave_mask.append(fit_mask[arm][ei])
+            exp_mask.append(np.full(fit_mask[arm][ei].shape, ii))
 
-        return TempFitResults.from_state(state), state
+        wave_mask = np.concatenate(wave_mask)
+        exp_mask = np.concatenate(exp_mask)
+
+        def f(x):
+            tt = get_model(x)
+
+            if tt is None:
+                # Missing template, return all nans
+                return np.full(exp_mask.shape, np.nan)
+
+            # Concatenate all pixels from all spectra into a single array
+            flux = []
+            for arm, ei, mi, spec in enumerate_exposures(tt):
+                if normalize_continuum and spec.line is not None:
+                    flux.append(spec.line)
+                elif normalize_continuum and spec.cont is not None:
+                    flux.append(spec.flux / spec.cont)
+                elif normalize_continuum:
+                    raise ValueError("Cannot normalize continuum: both line and cont are None.")
+                else:
+                    flux.append(spec.flux)
+
+            return np.concatenate(flux)
+
+        d_f = nd.Jacobian(f, **kwargs)
+        jac = d_f(x_0)
+
+        # Unpack the Jacobian into a dict of list of arrays
+        res = {}
+        for ii, (arm, ei, mi, spec) in enumerate(enumerate_exposures(state.spectra)):
+            if arm not in res:
+                res[arm] = []
+
+            res[arm].append(jac[exp_mask == ii])
+
+        return res
 
     def calculate_cov_ml(self, state):
         # This is a no-op, we're fitting one parameter only and its error is
