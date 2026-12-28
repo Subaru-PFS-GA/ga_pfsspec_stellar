@@ -68,6 +68,13 @@ class TempFit():
     template_cache_resolution : float
         Cache templates with this resolution in RV. Templates are quantized to this resolution and
         stored in a cache to avoid recomputing the same template multiple times.
+    synthmag_filters : dict of dict of Filter
+        Photometric filters for each instrument and band. Used to compare the synthetic fluxes of
+        the templates with the broadband fluxes.
+    synthmag_template : Spectrum
+        Template to calculate the synthetic fluxes from. If None, the templates of the spectrograph
+        arms are used, when they cover the filters. Must have the same flux normalization as the
+        templates of the spectrograph arms, otherwise the flux scale will be incorrect.
     template_wlim : dict of tuple
         Model wavelength limits for each spectrograph arm when performing the convolution.
     template_wlim_buffer : float
@@ -184,6 +191,9 @@ class TempFit():
             
             self.cache_templates = True     # Cache PSF-convolved templates
 
+            self.synthmag_filters = None    # Photometric filters for each instrument
+            self.synthmag_template = None   # Template to calculate synthetic fluxes, None to use the templates of the arms
+
             self.rv_0 = None                # RV initial guess
             self.rv_fixed = False           # Fix RV to the initial guess or default value
             self.rv_bounds = None           # Find RV between these bounds
@@ -234,6 +244,9 @@ class TempFit():
             self.template_wlim_buffer = orig.template_wlim_buffer
 
             self.cache_templates = orig.cache_templates
+
+            self.synthmag_filters = orig.synthmag_filters
+            self.synthmag_template = orig.synthmag_template
 
             self.rv_0 = orig.rv_0
             self.rv_bounds = orig.rv_bounds
@@ -2172,6 +2185,180 @@ class TempFit():
 
         return log_L
 
+    def get_synthmag_templates(self, instrument, bands, templates=None, params=None, ebv=None):
+        """
+        Return the templates to calculate the synthetic fluxes from. Templates are fixed here,
+        derived classes can override this function to generate them from the parameters.
+
+        Parameters
+        ----------
+        instrument : str
+            Name of the instrument, key of `synthmag_filters`
+        bands : list of str
+            Names of the bands, sorted by effective wavelength
+        templates : dict of Spectrum
+            Synthetic stellar templates for each arm, only used if `synthmag_template` is not set
+        params : dict
+            Template parameters, ignored when the templates are fixed
+        ebv : float
+            Extinction to apply to the templates
+
+        Returns
+        -------
+        dict of Spectrum
+            Template for each band, in the order of `bands`. Bands not covered by any of the
+            templates are left out.
+        """
+
+        if self.synthmag_template is not None:
+            candidates = [ self.synthmag_template ]
+        else:
+            candidates = list(templates.values())
+
+        if self.extinction_model is not None and ebv is not None:
+            # Do not modify the original templates
+            candidates = [ temp.copy() for temp in candidates ]
+            for temp in candidates:
+                ext_curve = self.extinction_model.eval_extinction_single(temp)
+                self.extinction_model.apply_extinction_single(temp, ebv, ext_curve)
+
+        res = {}
+        for band in bands:
+            filter = self.synthmag_filters[instrument][band]
+            for temp in candidates:
+                if temp.wave[0] < filter.wave[0] and filter.wave[-1] < temp.wave[-1]:
+                    res[band] = temp
+                    break
+
+        return res
+
+    def eval_synth_fluxes(self, fluxes, templates=None, params=None, ebv=None):
+        """
+        Calculate the synthetic flux from the templates in every band where the observed
+        flux is available.
+
+        Parameters
+        ----------
+        fluxes : dict of dict of tuple
+            Observed broadband flux and its error for each instrument and band
+        templates : dict of Spectrum
+            Synthetic stellar templates for each arm
+        params : dict
+            Template parameters
+        ebv : float
+            Extinction to apply to the templates
+
+        Returns
+        -------
+        dict of dict of tuple
+            Synthetic flux, observed flux and the error of the observed flux for each instrument
+            and band. Bands are sorted by effective wavelength. Bands not covered by the templates
+            are left out.
+        """
+
+        # TODO: cache the filter / flux pairing
+
+        res = {}
+        for instrument, filters in self.synthmag_filters.items():
+            if instrument in fluxes:
+                bands = [ band for band in filters if band in fluxes[instrument] ]
+                bands.sort(key=lambda band: filters[band].wave_eff)
+
+                res[instrument] = {}
+                for band, temp in self.get_synthmag_templates(instrument, bands,
+                                                              templates=templates, params=params, ebv=ebv).items():
+
+                    synth_flux, _ = filters[band].synth_flux(temp.wave, temp.flux)
+                    obs_flux, obs_flux_err = fluxes[instrument][band]
+                    res[instrument][band] = (synth_flux, obs_flux, obs_flux_err)
+
+        return res
+
+    def eval_synth_flux_log_L(self, fluxes, rv, ebv, params=None, templates=None):
+        """
+        Calculate the log-likelihood of the observed fluxes. Calculate synthetic fluxes
+        from the templates and compare them to the observed fluxes. Only the ratios of the
+        fluxes in adjacent bands of the same instrument are used, so the result does not
+        depend on the absolute flux scale.
+        """
+
+        # TODO: does it make any difference when rv is small?
+        # TODO: rv can be an array, handle that
+
+        log_L = 0.0
+
+        for bands in self.eval_synth_fluxes(fluxes, templates=templates, params=params, ebv=ebv).values():
+            # Calculate the flux ratios and errors, assume no covariance
+            # TODO: do we want to use covariances here? We don't have them at the moment
+            values = list(bands.values())
+            for (synth_flux1, obs_flux1, obs_flux_err1), (synth_flux2, obs_flux2, obs_flux_err2) in zip(values[:-1], values[1:]):
+                synth_ratio = synth_flux1 / synth_flux2
+                obs_ratio = obs_flux1 / obs_flux2
+                obs_ratio_err = obs_ratio ** 2 * \
+                                ((obs_flux_err1 / obs_flux1) ** 2 + \
+                                 (obs_flux_err2 / obs_flux2) ** 2)
+
+                # Calculate the contribution to log L
+                log_L += -0.5 * (obs_ratio - synth_ratio) ** 2 / obs_ratio_err
+
+        assert np.isfinite(log_L), "log_L is not finite in eval_synth_flux_log_L"
+
+        return log_L
+
+    def calculate_flux_scale(self, fluxes, templates=None, params=None, ebv=None):
+        """
+        Calculate the absolute flux scale of the templates from the observed broadband fluxes.
+        This is the number to multiply the templates with to get the physical flux of the star.
+
+        The scale is the weighted least squares fit of the synthetic fluxes to the observed fluxes
+        of all bands of all instruments. A single band is enough to calculate the scale.
+
+        Parameters
+        ----------
+        fluxes : dict of dict of tuple
+            Observed broadband flux and its error for each instrument and band, in the units
+            of `Filter.synth_flux`, i.e. erg/s/cm^2/Hz.
+        templates : dict of Spectrum
+            Synthetic stellar templates for each arm
+        params : dict
+            Template parameters
+        ebv : float
+            Extinction to apply to the templates
+
+        Returns
+        -------
+        float
+            Flux scale, None if it cannot be calculated because there is no photometry available
+            or the templates are continuum-normalized
+        float
+            Error of the flux scale, from the errors of the observed fluxes only
+        """
+
+        if self.synthmag_filters is None or fluxes is None or not isinstance(self.correction_model, FluxCorr):
+            return None, None
+
+        bands = { (instrument, band): values
+                  for instrument, bands in self.eval_synth_fluxes(fluxes, templates=templates, params=params, ebv=ebv).items()
+                  for band, values in bands.items() }
+
+        if len(bands) == 0:
+            logger.warning('No broadband fluxes are available, the absolute flux scale is not calculated.')
+            return None, None
+
+        synth_flux, obs_flux, obs_flux_err = np.array(list(bands.values())).T
+        weight = 1.0 / obs_flux_err ** 2
+        norm = np.sum(weight * synth_flux ** 2)
+        scale = np.sum(weight * synth_flux * obs_flux) / norm
+        scale_err = 1.0 / np.sqrt(norm)
+
+        # Difference of the observed fluxes from the scaled model
+        diff = ', '.join([ f'{instrument} {band}: {100 * (obs / (scale * synth) - 1):+.2f}%'
+                           for (instrument, band), synth, obs in zip(bands, synth_flux, obs_flux) ])
+        logger.info(f'Absolute flux scale from {len(bands)} band(s) is {scale:.6g} +/- {scale_err:.2g}. '
+                    f'Observed flux relative to the model is {diff}.')
+
+        return scale, scale_err
+
     def calculate_coeffs(self, state, spectra, templates, rv, ebv=None, pp_spec=None):
         """
         Given a set of observed spectra and templates, evaluate the correction model
@@ -2581,6 +2768,9 @@ class TempFit():
         return results, state
 
     def finish_ml(self, state):
+
+        # Calculate the absolute flux scale from the broadband fluxes
+        state.flux_scale, state.flux_scale_err = self.calculate_flux_scale(state.fluxes, templates=state.templates)
 
         def log_L_fun(rv):
             return self.calculate_log_L(state, state.spectra, state.templates, rv, rv_prior=state.rv_prior)

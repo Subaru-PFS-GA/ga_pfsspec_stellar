@@ -85,7 +85,6 @@ class ModelGridTempFit(TempFit):
         if not isinstance(orig, ModelGridTempFit):
             self.push_down_convolution = True
             self.template_grids = None       # Model grids for each spectrograph arm
-            self.synthmag_filters = None     # Photometric filters for each instrument
             self.synthmag_grids = None       # Template grids to calculate synthetic magnitudes
             
             self.params_0 = None             # Dict of initial template parameters
@@ -98,7 +97,6 @@ class ModelGridTempFit(TempFit):
         else:
             self.push_down_convolution = orig.push_down_convolution
             self.template_grids = orig.template_grids
-            self.synthmag_filters = orig.synthmag_filters
             self.synthmag_grids = orig.synthmag_grids
 
             self.params_0 = orig.params_0
@@ -323,103 +321,52 @@ class ModelGridTempFit(TempFit):
 
         return log_L
 
-    def eval_synth_flux_log_L(self, fluxes, rv, ebv, params):
+    def get_synthmag_templates(self, instrument, bands, templates=None, params=None, ebv=None):
         """
-        Calculate the log-likelihood of the observed fluxes. Calculate synthetic fluxes
-        from the templates and compare them to the observed fluxes.
+        Interpolate the templates to calculate the synthetic fluxes from. The templates of the
+        spectrograph arms are not used here because they are often limited in wavelength.
+
+        See `TempFit.get_synthmag_templates` for the parameters.
         """
 
-        # TODO: cache the filter / flux pairing
+        res = {}
+        grid = None
+        temp = None
+        for band in bands:
+            # Find the template that covers the band
+            if temp is not None:
+                # Only reuse the template if it is from the same grid and covers the filter
+                filter = self.synthmag_filters[instrument][band]
+                if grid is not self.synthmag_grids[instrument][band] or \
+                   temp.wave[0] >= filter.wave[0] or temp.wave[-1] <= filter.wave[-1]:
+                    
+                    temp = None
+            
+            if temp is None:
+                # Otherwise interpolate a new template
+                grid = self.synthmag_grids[instrument][band]
+                if grid is not None:
+                    
+                    # Make sure all parameters of the grid are constrained, regardless of
+                    # the fitted parameters
+                    # TODO: add method to ModelGrid to return default parameters
+                    pp = { p: 0.0 for i, p, ax in grid.enumerate_axes() }
+                    pp.update(params)
 
-        log_L = 0.0
+                    temp = grid.interpolate_model(**pp)
 
-        for instrument in self.synthmag_filters:
-            if instrument in fluxes:
-                # Sort the filters by effective wavelength for each instrument
-                bands = list(self.synthmag_filters[instrument].keys())
-                bands.sort(key=lambda b: self.synthmag_filters[instrument][b].wave_eff)
+                    if temp is not None:
+                        # Apply extinction
+                        if self.extinction_model is not None and ebv is not None:
+                            # TODO: we could cache the extinction curve for each grid
+                            ext_curve = self.extinction_model.eval_extinction_single(temp)
+                            self.extinction_model.apply_extinction_single(temp, ebv, ext_curve)
 
-                band1 = None
-                grid = None
-                temp = None
-                colors = []
-                templates = {}
-                for band2 in bands:
-                    # Check if the fluxes are available
-                    if band2 in fluxes[instrument]:
-                        # Find the template that covers the band
-                        if temp is not None:
-                            # Only reuse the template if it is from the same grid and covers the filter
-                            filter = self.synthmag_filters[instrument][band2]
-                            if grid is not self.synthmag_grids[instrument][band2] or \
-                               temp.wave[0] >= filter.wave[0] or temp.wave[-1] <= filter.wave[-1]:
-                                
-                                temp = None
-                        
-                        if temp is None:
-                            # Otherwise interpolate a new template
-                            grid = self.synthmag_grids[instrument][band2]
-                            if grid is not None:
-                                
-                                # Make sure all parameters of the grid are constrained, regardless of
-                                # the fitted parameters
-                                # TODO: add method to ModelGrid to return default parameters
-                                pp = { p: 0.0 for i, p, ax in grid.enumerate_axes() }
-                                pp.update(params)
+            # Skip bands without a template
+            if temp is not None:
+                res[band] = temp
 
-                                temp = grid.interpolate_model(**pp)
-
-                                if temp is not None:
-                                    # Apply extinction
-                                    if self.extinction_model is not None and ebv is not None:
-                                        # TODO: we could cache the extinction curve for each grid
-                                        ext_curve = self.extinction_model.eval_extinction_single(temp)
-                                        self.extinction_model.apply_extinction_single(temp, ebv, ext_curve)
-
-                                    # Apply Doppler shift
-                                    # TODO: does it make any difference when rv is small?
-                                    # TODO: rv can be an array, handle that
-                                    # if rv is not None:
-                                    #     temp.set_rv(rv)
-
-                        # Skip bands without a template and pair up the ones next to them instead
-                        if temp is not None:
-                            templates[band2] = temp
-
-                            if band1 is not None:
-                                colors.append((band1, band2))
-
-                            band1 = band2
-
-                # For each band, calculate the synthetic flux
-                # TODO: move this elsewhere and possibly optimize
-                synth_flux = {}
-                obs_flux = {}
-                obs_flux_err = {}
-                for i, (band, temp) in enumerate(templates.items()):
-                    filter = self.synthmag_filters[instrument][band]
-                    synth_flux[band], _ = filter.synth_flux(temp.wave, temp.flux)
-                    obs_flux[band], obs_flux_err[band] = fluxes[instrument][band]
-
-                # Calculate the flux ratios and errors, assume no covariance
-                # TODO: do we want to use covariances here? We don't have them at the moment
-                for band1, band2 in colors:
-                    # Skip color if synthetic fluxes are unavailable for either band
-                    if band1 not in synth_flux or band2 not in synth_flux:
-                        continue
-
-                    synth_ratio = synth_flux[band1] / synth_flux[band2]
-                    obs_ratio = obs_flux[band1] / obs_flux[band2]
-                    obs_ratio_err = obs_ratio ** 2 * \
-                                    ((obs_flux_err[band1] / obs_flux[band1]) ** 2 + \
-                                     (obs_flux_err[band2] / obs_flux[band2]) ** 2)
-
-                    # Calculate the contribution to log L
-                    log_L += -0.5 * (obs_ratio - synth_ratio) ** 2 / obs_ratio_err
-
-        assert np.isfinite(log_L), "log_L is not finite in eval_synth_flux_log_L"
-
-        return log_L
+        return res
         
     def map_log_L(self, state, spectra, templates=None, fluxes=None, size=10,
                   rv=None, rv_prior=None, rv_bounds=None,
@@ -1708,6 +1655,12 @@ class ModelGridTempFit(TempFit):
                                                   ebv=state.params_fit['ebv'] if 'ebv' in state.params_fit else None,
                                                   pp_spec=state.pp_spec)
         state.a_err = np.full_like(state.a_fit, np.nan)
+
+        # Calculate the absolute flux scale from the broadband fluxes
+        state.flux_scale, state.flux_scale_err = self.calculate_flux_scale(
+            state.fluxes,
+            params=state.params_fit,
+            ebv=state.params_fit['ebv'] if 'ebv' in state.params_fit else None)
 
         def log_L_fun(rv):
             return self.calculate_log_L(state,

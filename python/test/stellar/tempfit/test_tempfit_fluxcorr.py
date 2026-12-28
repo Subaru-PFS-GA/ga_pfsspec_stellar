@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 
 from pfs.ga.pfsspec.core.obsmod.resampling import FluxConservingResampler
 from pfs.ga.pfsspec.stellar.tempfit import TempFit, TempFitState, TempFitTrace
-from pfs.ga.pfsspec.stellar.tempfit import FluxCorr
+from pfs.ga.pfsspec.stellar.tempfit import FluxCorr, ContNorm
 from pfs.ga.pfsspec.stellar.fluxcorr import PolynomialFluxCorrection
 
 from .tempfittestbase import TempFitTestBase
@@ -225,6 +225,84 @@ class TestTempFitFluxCorr(TempFitTestBase):
         # Single function for all arms cannot have different values
         with self.assertRaises(ValueError):
             eval_log_L(dict(b=3, mr=7), per_arm=False)
+
+    def test_calculate_flux_scale(self):
+        tempfit = self.get_tempfit(flux_correction=True)
+        temp = self.get_template(M_H=-1.5, T_eff=4000, log_g=2.5)
+        temps = { 'b': temp, 'mr': temp }
+        filters = self.get_test_filters()
+        scale = 2.5e-22
+
+        # No filters or no photometry
+        fluxes = self.get_test_fluxes(filters, temp, scale)
+        self.assertEqual((None, None), tempfit.calculate_flux_scale(fluxes, temps))
+        tempfit.synthmag_filters = filters
+        self.assertEqual((None, None), tempfit.calculate_flux_scale(None, temps))
+        self.assertEqual((None, None), tempfit.calculate_flux_scale({}, temps))
+
+        # Same relative error in N bands
+        s, s_err = tempfit.calculate_flux_scale(fluxes, temps)
+        npt.assert_allclose(s, scale, rtol=1e-10)
+        npt.assert_allclose(s_err, 0.02 * scale / np.sqrt(3), rtol=1e-10)
+        self.assertEqual(0.0, np.round(tempfit.eval_synth_flux_log_L(fluxes, 0.0, None, templates=temps), 10))
+
+        # Single band
+        one = { 'hsc': { 'r': fluxes['hsc']['r'] } }
+        s, s_err = tempfit.calculate_flux_scale(one, temps)
+        npt.assert_allclose(s, scale, rtol=1e-10)
+        npt.assert_allclose(s_err, 0.02 * scale, rtol=1e-10)
+        self.assertEqual(0.0, tempfit.eval_synth_flux_log_L(one, 0.0, None, templates=temps))
+
+        # Colors that do not match the template, the scale is the weighted mean of the bands but
+        # with weights calculated from the observed fluxes
+        factors = { 'g': 0.9, 'r': 1.0, 'i': 1.1 }
+        fluxes = self.get_test_fluxes(filters, temp, scale, factors=factors)
+        s, s_err = tempfit.calculate_flux_scale(fluxes, temps)
+        f = np.array(list(factors.values()))
+        npt.assert_allclose(s, scale * np.sum(1 / f) / np.sum(1 / f ** 2), rtol=1e-10)
+        npt.assert_allclose(tempfit.eval_synth_flux_log_L(fluxes, 0.0, None, templates=temps),
+                            -0.5 * (((0.9 - 1.0) / 0.9) ** 2 + ((1 / 1.1 - 1.0) * 1.1) ** 2) / (2 * 0.02 ** 2),
+                            rtol=1e-10)
+
+        # Bands not covered by the templates of the arms are skipped, unless there is a separate template
+        def cut(wmin, wmax):
+            t = temp.copy()
+            mask = (wmin < t.wave) & (t.wave < wmax)
+            t.wave, t.wave_edges, t.flux = t.wave[mask], None, t.flux[mask]
+            return t
+
+        temps = { 'b': cut(3400, 6500), 'mr': cut(6300, 9500) }
+        res = tempfit.eval_synth_fluxes(fluxes, templates=temps)
+        self.assertEqual(['g', 'i'], list(res['hsc'].keys()))
+        tempfit.synthmag_template = temp
+        res = tempfit.eval_synth_fluxes(fluxes, templates=temps)
+        self.assertEqual(['g', 'r', 'i'], list(res['hsc'].keys()))
+
+        # Continuum-normalized templates have no flux scale
+        tempfit.correction_model = ContNorm()
+        self.assertEqual((None, None), tempfit.calculate_flux_scale(fluxes, temps))
+
+    def test_fit_rv_flux_scale(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                flux_correction=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        # The template is fixed so the photometry must not have an effect on the RV
+        res_1 = tempfit.fit_rv(specs, temps, rv_0=rv_real + 10, rv_bounds=(rv_real - 100, rv_real + 100))
+        self.assertIsNone(res_1.flux_scale)
+        self.assertIsNone(res_1.flux_scale_err)
+
+        tempfit.synthmag_filters = self.get_test_filters()
+        fluxes = self.get_test_fluxes(tempfit.synthmag_filters, temps['b'], 2.5e-22)
+        res_2 = tempfit.fit_rv(specs, temps, fluxes=fluxes, rv_0=rv_real + 10, rv_bounds=(rv_real - 100, rv_real + 100))
+        self.assertEqual(res_1.rv_fit, res_2.rv_fit)
+        npt.assert_allclose(res_2.flux_scale, 2.5e-22, rtol=1e-10)
+        npt.assert_allclose(res_2.flux_scale_err, 0.02 * 2.5e-22 / np.sqrt(3), rtol=1e-10)
 
     def test_get_valid_mask(self):
         tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \

@@ -110,6 +110,34 @@ class TempFitTestBase(StellarTestBase):
 
         return spec
     
+    def get_test_filters(self, bands=('g', 'r', 'i')):
+        """
+        Return HSC filters in a format that can be passed to `synthmag_filters`.
+        """
+
+        filters = {}
+        for band in bands:
+            filter = Filter()
+            filter.read(os.path.join(self.PFSSPEC_DATA_PATH, f'subaru/hsc/filters/HSC-{band}.txt'))
+            filter.trim(tol=1e-3)
+            filter.calculate_wave_eff()
+            filters[band] = filter
+
+        return { 'hsc': filters }
+
+    def get_test_fluxes(self, filters, temp, scale, factors=None, error=0.02):
+        """
+        Generate broadband fluxes from a template, optionally multiplied by a factor in each band.
+        """
+
+        fluxes = {}
+        for band, filter in filters['hsc'].items():
+            flux, _ = filter.synth_flux(temp.wave, temp.flux)
+            flux = scale * flux * (factors[band] if factors is not None else 1.0)
+            fluxes[band] = (flux, error * flux)
+
+        return { 'hsc': fluxes }
+
     def get_tempfit(self,
                     flux_correction=False,
                     use_priors=False,

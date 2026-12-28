@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from pfs.ga.pfsspec.core.sampling import Parameter, NormalDistribution, UniformDistribution
 from pfs.ga.pfsspec.core.obsmod.resampling import FluxConservingResampler
 from pfs.ga.pfsspec.stellar.tempfit import ModelGridTempFit, ModelGridTempFitState, ModelGridTempFitTrace
-from pfs.ga.pfsspec.stellar.tempfit import FluxCorr
+from pfs.ga.pfsspec.stellar.tempfit import FluxCorr, EXTINCTION_MODELS
 from pfs.ga.pfsspec.stellar.fluxcorr import PolynomialFluxCorrection
 
 from .tempfittestbase import TempFitTestBase
@@ -321,6 +321,40 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
 
         ax.set_title(f'RV={rv_real:.2f}, RF_fit={res.rv_fit:.3f}+/-{res.rv_err:.3f}')
         # ax.set_xlim(rv_real - 50 * rv_err, rv_real + 50 * rv_err)
+
+    def test_calculate_flux_scale(self):
+        params = dict(M_H=-1.5, T_eff=4000, log_g=2.5, a_M=0, C=0, C_M=0)
+        scale = 2.5e-22
+
+        tempfit = self.get_tempfit(flux_correction=True, **params)
+        grid = tempfit.template_grids['b']
+        tempfit.synthmag_filters = self.get_test_filters()
+        tempfit.synthmag_grids = { 'hsc': { band: grid for band in tempfit.synthmag_filters['hsc'] } }
+        temp = grid.interpolate_model(**params)
+        fluxes = self.get_test_fluxes(tempfit.synthmag_filters, temp, scale)
+
+        s, s_err = tempfit.calculate_flux_scale(fluxes, params=params)
+        npt.assert_allclose(s, scale, rtol=1e-10)
+        npt.assert_allclose(s_err, 0.02 * scale / np.sqrt(3), rtol=1e-10)
+
+        # The likelihood is the highest at the temperature of the template
+        log_L = [ tempfit.eval_synth_flux_log_L(fluxes, 0.0, None, { **params, 'T_eff': T_eff }) for T_eff in [ 3900, 4000, 4100 ] ]
+        self.assertEqual(1, np.argmax(log_L))
+        self.assertEqual(0.0, np.round(log_L[1], 10))
+
+        # Extinction is applied to the templates before calculating the synthetic fluxes, once only
+        tempfit.extinction_model = EXTINCTION_MODELS['default']()
+        ext_curve = tempfit.extinction_model.eval_extinction_single(temp)
+        tempfit.extinction_model.apply_extinction_single(temp, 0.1, ext_curve)
+        reddened = self.get_test_fluxes(tempfit.synthmag_filters, temp, scale)
+        self.assertLess(reddened['hsc']['g'][0], 0.8 * fluxes['hsc']['g'][0])
+        s, _ = tempfit.calculate_flux_scale(reddened, params=params, ebv=0.1)
+        npt.assert_allclose(s, scale, rtol=1e-10)
+
+        # Bands without a grid are skipped
+        tempfit.synthmag_grids['hsc']['r'] = None
+        res = tempfit.eval_synth_fluxes(fluxes, params=params)
+        self.assertEqual(['g', 'i'], list(res['hsc'].keys()))
 
     def test_fit_rv(self):
         configs = [

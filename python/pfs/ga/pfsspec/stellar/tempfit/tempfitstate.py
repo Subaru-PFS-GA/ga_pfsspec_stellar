@@ -26,6 +26,9 @@ class TempFitState():
             self.a_fit = None
             self.a_err = None
 
+            self.flux_scale = None          # Absolute flux scale of the templates
+            self.flux_scale_err = None
+
             self.spec_norm = None
             self.spec_norm_exp = None
             self.temp_norm = None
@@ -70,6 +73,9 @@ class TempFitState():
             self.a_fit = safe_deep_copy(orig.a_fit)
             self.a_err = safe_deep_copy(orig.a_err)
 
+            self.flux_scale = safe_deep_copy(orig.flux_scale)
+            self.flux_scale_err = safe_deep_copy(orig.flux_scale_err)
+
             self.spec_norm = orig.spec_norm
             self.spec_norm_exp = safe_deep_copy(orig.spec_norm_exp)
             self.temp_norm = orig.temp_norm
@@ -102,3 +108,6 @@ class TempFitState():
         
         self.a_fit = tempfit_results.a_fit
         self.a_err = tempfit_results.a_err
+
+        self.flux_scale = tempfit_results.flux_scale
+        self.flux_scale_err = tempfit_results.flux_scale_err
