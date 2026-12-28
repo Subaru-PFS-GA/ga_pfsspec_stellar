@@ -51,6 +51,16 @@ class TestModelGridTempFitContNorm(TempFitTestBase):
             tempfit.rv_prior = None
             tempfit.params_priors = None
 
+        tempfit.rv_step = 5
+        tempfit.params_steps = {
+            'T_eff': 100,
+            'log_g': 0.5,
+            'M_H': 0.2,
+            'C': 0.0,
+            'C_M': 0.0,
+            'a_M': 0.0
+        }
+
         tempfit.params_fixed = {
             'C': kwargs['C'] if 'C' in kwargs else 0.0,
             'C_M': kwargs['C_M'] if 'C_M' in kwargs else 0.0,

@@ -59,6 +59,16 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
             tempfit.rv_prior = None
             tempfit.params_priors = None
 
+        tempfit.rv_step = 5
+        tempfit.params_steps = {
+            'T_eff': 100,
+            'log_g': 0.5,
+            'M_H': 0.2,
+            'C': 0.0,
+            'C_M': 0.0,
+            'a_M': 0.0
+        }
+
         tempfit.params_fixed = {
             'C': 0,
             'C_M': 0,
@@ -459,7 +469,9 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
                     'T_eff': params_0['T_eff'],
                     'a_M': params_0['a_M'],
                     'C_M': params_0['C_M'],
+                    'C': params_0['C'],
                 },
+                params_fixed={},
                 params_bounds={
                     'M_H': (params_0['M_H'] - 1.0, params_0['M_H'] + 1.0),
                     'log_g': (params_0['log_g'] - 1.0, params_0['log_g'] + 1.0),

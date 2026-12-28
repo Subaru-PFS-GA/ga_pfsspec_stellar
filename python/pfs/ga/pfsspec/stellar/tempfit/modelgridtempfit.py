@@ -2150,8 +2150,15 @@ class ModelGridTempFit(TempFit):
         else:
             raise ValueError(f"Unknown mode `{mode}` for Jacobian calculation.")
     
+        if mode == 'params_rv':
+            x_0 = pack_params(state.params_fit, state.rv_fit)[0]
+        elif mode == 'params':
+            x_0 = pack_params(state.params_fit)[0]
+        else:
+            x_0 = pack_params(state.rv_fit)[0]
+
         d_f = nd.Jacobian(f, method='central', order=2, step=steps[0])
-        jac = d_f(pack_params(state.params_fit, state.rv_fit)[0])
+        jac = d_f(x_0)
 
         # Unpack the Jacobian into a dict of list of arrays 
         state.jac = {}

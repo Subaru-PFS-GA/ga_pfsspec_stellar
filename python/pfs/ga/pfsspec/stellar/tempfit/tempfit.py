@@ -2676,6 +2676,7 @@ class TempFit():
 
             # Build an exposure index mask aligned with the flattened model vector so the
             # Jacobian can be unpacked back into arm/exposure arrays.
+            wave_mask = []
             exp_mask = []
             ii = 0
             for arm, ei, mi, spec in self.enumerate_spectra(
@@ -2685,7 +2686,8 @@ class TempFit():
                 include_masked=False,
                 mask_bits=self.mask_bits):
 
-                exp_mask.append(np.full(np.count_nonzero(fit_mask[arm][ei]), ii))
+                wave_mask.append(fit_mask[arm][ei])
+                exp_mask.append(np.full(fit_mask[arm][ei].shape, ii))
                 ii += 1
 
             wave_mask = np.concatenate(wave_mask)
