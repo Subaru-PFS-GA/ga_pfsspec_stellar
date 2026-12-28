@@ -3,8 +3,9 @@ import numpy.testing as npt
 import matplotlib.pyplot as plt
 
 from pfs.ga.pfsspec.core.obsmod.resampling import FluxConservingResampler
-from pfs.ga.pfsspec.stellar.tempfit import TempFit, TempFitState, TempFitTrace
+from pfs.ga.pfsspec.stellar.tempfit import TempFit, TempFitState, TempFitTrace, TempFitFlag
 from pfs.ga.pfsspec.stellar.tempfit import FluxCorr, ContNorm
+from pfs.ga.pfsspec.stellar import StellarSpectrum
 from pfs.ga.pfsspec.stellar.fluxcorr import PolynomialFluxCorrection
 
 from .tempfittestbase import TempFitTestBase
@@ -278,6 +279,10 @@ class TestTempFitFluxCorr(TempFitTestBase):
         res = tempfit.eval_synth_fluxes(fluxes, templates=temps)
         self.assertEqual(['g', 'r', 'i'], list(res['hsc'].keys()))
 
+        # Invalid fluxes
+        for flux in [ (-1e-28, 1e-29), (1e-28, np.nan), (1e-28, 0.0), (np.nan, 1e-29) ]:
+            self.assertEqual((None, None), tempfit.calculate_flux_scale({ 'hsc': { 'r': flux } }, temps))
+
         # Continuum-normalized templates have no flux scale
         tempfit.correction_model = ContNorm()
         self.assertEqual((None, None), tempfit.calculate_flux_scale(fluxes, temps))
@@ -296,13 +301,77 @@ class TestTempFitFluxCorr(TempFitTestBase):
         res_1 = tempfit.fit_rv(specs, temps, rv_0=rv_real + 10, rv_bounds=(rv_real - 100, rv_real + 100))
         self.assertIsNone(res_1.flux_scale)
         self.assertIsNone(res_1.flux_scale_err)
+        self.assertTrue(res_1.flags & TempFitFlag.NOFLUXSCALE)
 
         tempfit.synthmag_filters = self.get_test_filters()
         fluxes = self.get_test_fluxes(tempfit.synthmag_filters, temps['b'], 2.5e-22)
         res_2 = tempfit.fit_rv(specs, temps, fluxes=fluxes, rv_0=rv_real + 10, rv_bounds=(rv_real - 100, rv_real + 100))
         self.assertEqual(res_1.rv_fit, res_2.rv_fit)
+        self.assertFalse(res_2.flags & TempFitFlag.NOFLUXSCALE)
         npt.assert_allclose(res_2.flux_scale, 2.5e-22, rtol=1e-10)
         npt.assert_allclose(res_2.flux_scale_err, 0.02 * 2.5e-22 / np.sqrt(3), rtol=1e-10)
+
+    def test_append_corrections_and_templates_flux_scale(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                flux_correction=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        tempfit.correction_model.flux_corr_per_arm = True
+        tempfit.init_correction_models(specs, rv_bounds=(-500, 500), force=True)
+
+        # Spectrum types of the model grids are always calibrated
+        specs = { arm: [ StellarSpectrum(orig=spec) for spec in specs[arm] ] for arm in specs }
+        for arm in specs:
+            for spec in specs[arm]:
+                spec.is_flux_calibrated = False
+
+        a, _, _ = tempfit.calculate_coeffs(state, specs, temps, rv_real)
+
+        def append(flux_scale, **kwargs):
+            state.flux_scale = flux_scale
+            return tempfit.append_corrections_and_templates(state, specs, temps, rv_real, a_fit=a, **kwargs)
+
+        ss_1, tt_1 = append(None, match='template', apply_correction=False)
+        ss_2, tt_2 = append(2.5e-22, match='template', apply_correction=False)
+        ss_3, _ = append(2.5e-22, match='template', apply_correction=True)
+        ss_4, _ = append(None, match='template', apply_correction=True)
+        _, tt_5 = append(None, match='spectrum', apply_correction=True)
+        _, tt_6 = append(2.5e-22, match='spectrum', apply_correction=True)
+
+        for arm in specs:
+            for ei, spec in enumerate(specs[arm]):
+                s1, s2, s3, s4 = ss_1[arm][ei], ss_2[arm][ei], ss_3[arm][ei], ss_4[arm][ei]
+
+                # The observed flux is not touched unless the correction is applied
+                npt.assert_array_equal(spec.flux, s1.flux)
+                npt.assert_array_equal(spec.flux, s2.flux)
+                self.assertFalse(s1.is_flux_calibrated)
+                self.assertFalse(s2.is_flux_calibrated)
+                self.assertFalse(s1.is_flux_corr_calibrated)
+                self.assertTrue(s2.is_flux_corr_calibrated)
+
+                # The model is the template multiplied by the flux scale, on the pixels of the spectrum
+                temp = tempfit.process_template(state, arm, temps[arm], spec, rv_real, psf=None)
+                npt.assert_allclose(s2.flux_model, temp.flux * state.temp_norm * 2.5e-22, rtol=1e-6)
+
+                # The corrected model is independent of the scale
+                npt.assert_allclose(s1.flux_model * s1.flux_corr, s2.flux_model * s2.flux_corr, rtol=1e-6)
+                npt.assert_allclose(tt_5[arm][ei].flux, tt_6[arm][ei].flux, rtol=1e-6)
+
+                # The correction is applied to the flux and its error
+                npt.assert_allclose(s3.flux, spec.flux / s2.flux_corr, rtol=1e-6)
+                npt.assert_allclose(s3.flux_err, spec.flux_err / s2.flux_corr, rtol=1e-6)
+                self.assertTrue(s3.is_flux_calibrated)
+
+                # Without the flux scale, the flux is not calibrated, otherwise it is the same
+                self.assertFalse(s4.is_flux_calibrated)
+                ratio = (s3.flux / s4.flux)[np.isfinite(s3.flux)]
+                npt.assert_allclose(ratio, np.median(ratio), rtol=1e-6)
 
     def test_get_valid_mask(self):
         tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \

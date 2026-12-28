@@ -1661,6 +1661,8 @@ class ModelGridTempFit(TempFit):
             state.fluxes,
             params=state.params_fit,
             ebv=state.params_fit['ebv'] if 'ebv' in state.params_fit else None)
+        if state.flux_scale is None:
+            state.flags |= TempFitFlag.NOFLUXSCALE
 
         def log_L_fun(rv):
             return self.calculate_log_L(state,

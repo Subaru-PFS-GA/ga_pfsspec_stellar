@@ -2328,8 +2328,8 @@ class TempFit():
         Returns
         -------
         float
-            Flux scale, None if it cannot be calculated because there is no photometry available
-            or the templates are continuum-normalized
+            Flux scale, None if it cannot be calculated because there is no photometry available,
+            the observed fluxes are invalid or the templates are continuum-normalized
         float
             Error of the flux scale, from the errors of the observed fluxes only
         """
@@ -2346,10 +2346,15 @@ class TempFit():
             return None, None
 
         synth_flux, obs_flux, obs_flux_err = np.array(list(bands.values())).T
-        weight = 1.0 / obs_flux_err ** 2
-        norm = np.sum(weight * synth_flux ** 2)
-        scale = np.sum(weight * synth_flux * obs_flux) / norm
-        scale_err = 1.0 / np.sqrt(norm)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            weight = 1.0 / obs_flux_err ** 2
+            norm = np.sum(weight * synth_flux ** 2)
+            scale = np.sum(weight * synth_flux * obs_flux) / norm
+            scale_err = 1.0 / np.sqrt(norm)
+
+        if not (np.isfinite(scale) and np.isfinite(scale_err) and scale > 0 and scale_err > 0):
+            logger.warning(f'The absolute flux scale {scale} +/- {scale_err} calculated from the broadband fluxes is invalid, ignoring.')
+            return None, None
 
         # Difference of the observed fluxes from the scaled model
         diff = ', '.join([ f'{instrument} {band}: {100 * (obs / (scale * synth) - 1):+.2f}%'
@@ -2771,6 +2776,8 @@ class TempFit():
 
         # Calculate the absolute flux scale from the broadband fluxes
         state.flux_scale, state.flux_scale_err = self.calculate_flux_scale(state.fluxes, templates=state.templates)
+        if state.flux_scale is None:
+            state.flags |= TempFitFlag.NOFLUXSCALE
 
         def log_L_fun(rv):
             return self.calculate_log_L(state, state.spectra, state.templates, rv, rv_prior=state.rv_prior)
@@ -3138,8 +3145,13 @@ class TempFit():
         """
         Evaluate the correction model and best fit template and append them to the spectra.
 
-        The flux is not modified, only the correction model and best fit template are
-        appended. The mask of the correction model is applied to the spectrum mask.
+        The flux is not modified, unless `apply_correction` is True and `match` is 'template', only the
+        correction model and best fit template are appended. The mask of the correction model is applied
+        to the spectrum mask.
+
+        When the absolute flux scale is available in `state.flux_scale`, the best fit template is in
+        physical units and so is the observed flux divided by the correction model. Otherwise, the best
+        fit template is scaled to the median of the observed flux.
 
         Parameters
         ----------
@@ -3175,8 +3187,19 @@ class TempFit():
         # Keep the mask of the pixels where the correction model can be trusted
         state.correction_mask = correction_masks
 
-        # At this point spectra.flux is in physical, observed units,
+        # At this point spectra.flux is in observed units, either physical or uncalibrated,
         # pp_spec.flux is observed flux scaled to unity and pp_temp.flux is scaled to unity.
+
+        # Determine the factor to scale the templates with. The correction model includes the inverse
+        # of the factor, so that the template multiplied by the correction matches the observed flux.
+        if state.flux_scale is not None:
+            temp_scale = state.temp_norm * state.flux_scale
+            corrections = {
+                arm: [ corr * (state.spec_norm / temp_scale) if corr is not None else None for corr in corrections[arm] ]
+                for arm in corrections
+            }
+        else:
+            temp_scale = state.spec_norm
 
         # Append the correction model to the original spectra but do not change the flux
         if append_correction:
@@ -3189,6 +3212,13 @@ class TempFit():
                 apply_normalization=False
             )
         
+            # Mark if the correction model converts the flux to physical units. Without a flux scale, the
+            # units of the observed flux are kept.
+            for arm in spectra:
+                for spec, corr in zip(spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]], corrections[arm]):
+                    if spec is not None and corr is not None:
+                        spec.is_flux_corr_calibrated = True if state.flux_scale is not None else spec.is_flux_calibrated
+
         # Append the flux correction to the templates so that they match the observed flux but
         # do not actually change the flux
         if append_correction:
@@ -3217,11 +3247,16 @@ class TempFit():
                 # If requested, apply the flux correction to the observed spectra
                 # so that they match the template
                 self.correction_model.apply_correction(spectra, template=False)
+
+                for arm in spectra:
+                    for spec in spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]]:
+                        if spec is not None and spec.is_flux_corr_calibrated is not None:
+                            spec.is_flux_calibrated = spec.is_flux_corr_calibrated
             else:
                 raise NotImplementedError()
 
-        # Scale the templates to the spectra
-        self.multiply_spectra(state.pp_temp, state.spec_norm)
+        # Scale the templates to physical units or, if there is no flux scale, to the spectra
+        self.multiply_spectra(state.pp_temp, temp_scale)
 
         # Append the best fit template to the original spectra. If the correction is not applied,
         # the template is just scaled to the observed flux but won't match the observed flux.
