@@ -20,7 +20,7 @@ class FluxCorr(CorrectionModel):
         if not isinstance(orig, FluxCorr):
             self.use_flux_corr = True           # Use flux correction. Scalar if no basis is provided, otherwise linear combination of basis functions
             self.flux_corr_type = PolynomialFluxCorrection
-            self.flux_corr_degree = 5           # Flux correction degree
+            self.flux_corr_degree = 5           # Flux correction degree, a single value for all arms or a dict with a value for each arm
             self.flux_corr_rcond = 1e-8         # Regularization parameter for least squares solution
             self.flux_corr_per_arm = False      # Do flux correction independently for each arm
             self.flux_corr_per_fiber = False    # Do flux correction independently for each fiber
@@ -54,7 +54,7 @@ class FluxCorr(CorrectionModel):
 
         parser.add_argument('--flux-corr', action='store_true', dest='flux_corr', help='Do flux correction.\n')
         parser.add_argument('--no-flux-corr', action='store_false', dest='flux_corr', help='No flux correction.\n')
-        parser.add_argument('--flux-corr-degree', type=int, help='Degree of flux correction polynomial.\n')
+        parser.add_argument('--flux-corr-degree', type=int, help='Degree of flux correction polynomial, same for all arms.\n')
         parser.add_argument('--flux-corr-per-arm', action='store_true', dest='flux_corr_per_arm', help='Flux correction per arm.\n')
         parser.add_argument('--flux-corr-per-fiber', action='store_true', dest='flux_corr_per_fiber', help='Flux correction per fiber.\n')
         parser.add_argument('--flux-corr-per-exp', action='store_true', dest='flux_corr_per_exp', help='Flux correction per exposure.\n')
@@ -70,12 +70,38 @@ class FluxCorr(CorrectionModel):
         self.flux_corr_per_fiber = get_arg('flux_corr_per_fiber', self.flux_corr_per_fiber, args)
         self.flux_corr_per_exp = get_arg('flux_corr_per_exp', self.flux_corr_per_exp, args)
 
-    def create_flux_corr(self, wlim):
+    def get_flux_corr_degree(self, arm=None):
         """
-        Instantiate a flux correction model.
+        Return the degree of the flux correction of an arm.
+
+        Parameters
+        ----------
+        arm : str
+            Arm key, None if the same flux correction model is used for all arms.
         """
 
-        return self.flux_corr_type(degree=self.flux_corr_degree, wlim=wlim)
+        if not isinstance(self.flux_corr_degree, dict):
+            return self.flux_corr_degree
+        elif arm is None:
+            raise ValueError('`flux_corr_degree` can only be different for each arm when `flux_corr_per_arm` is True.')
+        elif arm not in self.flux_corr_degree:
+            raise ValueError(f'No value is specified in `flux_corr_degree` for arm `{arm}`.')
+        else:
+            return self.flux_corr_degree[arm]
+
+    def create_flux_corr(self, wlim, arm=None):
+        """
+        Instantiate a flux correction model.
+
+        Parameters
+        ----------
+        wlim : tuple
+            Wavelength limits of the model
+        arm : str
+            Arm key, None if the same model is used for all arms.
+        """
+
+        return self.flux_corr_type(degree=self.get_flux_corr_degree(arm), wlim=wlim)
 
     def init_models(
             self,

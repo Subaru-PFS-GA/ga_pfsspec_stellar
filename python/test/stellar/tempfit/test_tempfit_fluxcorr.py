@@ -166,6 +166,66 @@ class TestTempFitFluxCorr(TempFitTestBase):
             self.assertEqual(gt_amp_count, amp_count)
             self.assertEqual(gt_coeff_count, coeff_count)
 
+    def test_flux_corr_degree_per_arm(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                flux_correction=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        model = tempfit.correction_model
+        tempfit.amplitude_per_arm = True
+        tempfit.amplitude_per_exp = True
+
+        def eval_log_L(degree, per_arm=True, per_exp=False):
+            tempfit.reset()
+            model.init_from_args(None, None, dict(
+                flux_corr_degree=degree, flux_corr_per_arm=per_arm, flux_corr_per_exp=per_exp))
+            tempfit.init_correction_models(specs, rv_bounds=(-500, 500), force=True)
+            pp_specs = tempfit.preprocess_spectra(state, specs)
+            pp_temps = tempfit.preprocess_templates(state, specs, temps, rv_real)
+            log_L, phi, chi, ndf = model.eval_log_L(pp_specs, pp_temps, return_phi_chi=True)
+            return log_L, phi, chi, model.eval_flux_corr_basis(specs)
+
+        # Same value for each arm gives the same results as a single value
+        log_L_1, phi_1, chi_1, _ = eval_log_L(5)
+        log_L_2, phi_2, chi_2, _ = eval_log_L(dict(b=5, mr=5))
+        self.assertEqual(log_L_1, log_L_2)
+        npt.assert_array_equal(phi_1, phi_2)
+        npt.assert_array_equal(chi_1, chi_2)
+
+        # Different value for each arm, 4 amplitudes, followed by the coefficients of the arms
+        # Arms not observed are allowed in the settings
+        _, phi, chi, (_, basis_size, model_mask, _) = eval_log_L(dict(b=3, mr=7, n=2))
+        self.assertEqual(10, model.get_coeff_count())
+        self.assertEqual(14, basis_size)
+        self.assertEqual((14,), phi.shape)
+        self.assertEqual((14, 14), chi.shape)
+        for ei in range(2):
+            npt.assert_array_equal([ei, 4, 5, 6], np.flatnonzero(model_mask['b'][ei]))
+            npt.assert_array_equal([2 + ei] + list(range(7, 14)), np.flatnonzero(model_mask['mr'][ei]))
+
+        # The coefficients of the arms are independent of each other
+        npt.assert_array_equal(0, chi[4:7, 7:14])
+
+        # Different value for each arm, separate function for each exposure
+        _, phi, _, (_, basis_size, model_mask, _) = eval_log_L(dict(b=3, mr=7), per_exp=True)
+        self.assertEqual(24, basis_size)
+        self.assertEqual((24,), phi.shape)
+        npt.assert_array_equal([1, 7, 8, 9], np.flatnonzero(model_mask['b'][1]))
+        npt.assert_array_equal([2] + list(range(10, 17)), np.flatnonzero(model_mask['mr'][0]))
+
+        # Value missing for one of the arms
+        with self.assertRaises(ValueError):
+            eval_log_L(dict(b=3))
+
+        # Single function for all arms cannot have different values
+        with self.assertRaises(ValueError):
+            eval_log_L(dict(b=3, mr=7), per_arm=False)
+
     def test_get_valid_mask(self):
         tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
             self.get_initialized_tempfit(

@@ -74,7 +74,7 @@ class ContNorm(CorrectionModel):
         self.cont_wave_include = get_arg('cont_wave_include', self.cont_wave_include, args)
         self.cont_wave_exclude = get_arg('cont_wave_exclude', self.cont_wave_exclude, args)
 
-    def create_continuum_finder(self, wlim):
+    def create_continuum_finder(self, wlim, arm=None):
         """
         Instantiate a continuum finder
         """
@@ -86,7 +86,7 @@ class ContNorm(CorrectionModel):
         else:
             return self.cont_finder_type()
 
-    def create_continuum_model(self, wlim):
+    def create_continuum_model(self, wlim, arm=None):
         """
         Instantiate a continuum model.
         """

@@ -707,7 +707,8 @@ class TempFit():
         round_to : float
             Round the wavelength limits to this quantum
         create_model_func : callable
-            Function to create the model instance
+            Function to create the model instance. Called with the wavelength limits and
+            the arm key, which is None when the same model is used for all arms.
         include_masked : bool
             Include spectra that are completely masked in the enumeration
         mask_bits : int
@@ -732,7 +733,7 @@ class TempFit():
                                                         include_masked=False,
                                                         mask_bits=self.mask_bits):
             
-            models[mi] = create_model_func(wlim[mi])
+            models[mi] = create_model_func(wlim[mi], arm=arm if per_arm else None)
 
         logger.info(f'Initialized {len(models)} correction models (per_arm={per_arm}, per_exp={per_exp})')
 
