@@ -172,7 +172,7 @@ class TempFitTestBase(StellarTestBase):
         state = self.init_tempfit_state(tempfit, specs, temps)
 
         if normalize:
-            state.spec_norm, state.temp_norm = tempfit.get_normalization(state, specs, temps)
+            state.spec_norm, state.temp_norm, state.spec_norm_exp = tempfit.get_normalization(state, specs, temps)
 
         return tempfit, state, self.rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0
 

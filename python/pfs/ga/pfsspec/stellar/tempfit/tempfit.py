@@ -98,6 +98,9 @@ class TempFit():
         Estimate flux multiplier for each exposure independently.
     spec_norm : float
         Spectrum (observation) normalization factor. Use `get_normalization` to initialize it.
+    spec_norm_exp : dict of list of float
+        Relative flux scale of each exposure, for each arm. Only used when `amplitude_per_exp`
+        is True. Use `get_normalization` to initialize it.
     temp_norm : float
         Template normalization factor. Use `get_normalization` to initialize it.
     wave_include: list of tuples
@@ -108,6 +111,9 @@ class TempFit():
         Use mask from spectrum, if available.
     mask_bits : int
         Mask bits to observe when converting spectrum flags to a boolean mask (None means any).
+    norm_mask_bits : int
+        Mask bits to observe when calculating the relative flux scale of the exposures (None means
+        that the same bits are used as for fitting).
     use_error : bool
         Use flux error from spectrum to weight fitting, if available.
     use_weight : bool
@@ -195,12 +201,14 @@ class TempFit():
             # Other variables
 
             self.spec_norm = None           # Spectrum (observation) normalization factor
+            self.spec_norm_exp = None       # Relative flux scale of each exposure, for each arm
             self.temp_norm = None           # Template normalization factor
 
             self.wave_include = None        # List of wavelength ranges to fit the template to
             self.wave_exclude = None        # List of wavelength ranges to exclude from the fit
             self.use_mask = True            # Use mask from spectrum, if available
             self.mask_bits = None           # Mask bits (None means any)
+            self.norm_mask_bits = None      # Mask bits for the flux scale of the exposures (None means same as for fitting)
             self.use_error = True           # Use flux error from spectrum, if available
             self.use_weight = False         # Use weight from template, if available
 
@@ -239,12 +247,14 @@ class TempFit():
             self.amplitude_per_exp = orig.amplitude_per_exp
 
             self.spec_norm = orig.spec_norm
+            self.spec_norm_exp = orig.spec_norm_exp
             self.temp_norm = orig.temp_norm
 
             self.wave_include = orig.wave_ranges
             self.wave_exclude = orig.wave_exclude
             self.use_mask = orig.use_mask
             self.mask_bits = orig.mask_bits
+            self.norm_mask_bits = orig.norm_mask_bits
             self.use_error = orig.use_error
             self.use_weight = orig.use_weight
 
@@ -800,15 +810,23 @@ class TempFit():
 
         Returns
         -------
-        float, float
-            Normalization factors for spectra and templates
+        float
+            Normalization factor for the spectra
+        float
+            Normalization factor for the templates
+        dict of list of float or None
+            Relative flux scale of each exposure, for each arm. None when `amplitude_per_exp`
+            is False.
         
-        This is just a factor to bring spectra to the same scale and avoid
-        very large numbers in the Fisher matrix or elsewhere.
+        The first two are just factors to bring spectra to the same scale and avoid
+        very large numbers in the Fisher matrix or elsewhere. The relative scales bring
+        the exposures to the same flux level so that they can share the same flux
+        correction function.
         """
 
         # Do not allow recalculating the normalization when it has already been done
         assert state.spec_norm is None
+        assert state.spec_norm_exp is None
         assert state.temp_norm is None
 
         rv_0 = rv_0 if rv_0 is not None else (state.rv_0 if state.rv_0 is not None else 0.0)
@@ -836,7 +854,76 @@ class TempFit():
         spec_flux = np.concatenate(s)
         temp_flux = np.concatenate(t)
 
-        return np.median(spec_flux), np.median(temp_flux)
+        if self.amplitude_per_exp:
+            spec_norm_exp = self.get_normalization_per_exp(spectra)
+        else:
+            spec_norm_exp = None
+
+        return np.median(spec_flux), np.median(temp_flux), spec_norm_exp
+
+    def get_normalization_per_exp(self, spectra):
+        """
+        Calculate the relative flux scale of each exposure from the median flux.
+
+        The scales are calculated independently for each arm, or for all arms together if
+        `amplitude_per_arm` is False, and their mean is one, hence the overall flux level is
+        not affected. Pixels with negative flux are included, otherwise the flux of the noisy
+        exposures would be overestimated.
+
+        Parameters
+        ----------
+        spectra : dict of Spectrum or dict of list of Spectrum
+            Observed spectra
+
+        Returns
+        -------
+        dict of list of float
+            Relative flux scale of each exposure, for each arm. None for missing or fully
+            masked exposures.
+        """
+
+        spec_norm_exp = { arm: [ None ] * (len(spectra[arm]) if isinstance(spectra[arm], list) else 1)
+                          for arm in spectra }
+
+        # Collect the valid pixels for each amplitude. Group the amplitudes by arm, or use
+        # a single group if the amplitudes are common for all arms.
+        flux = {}
+        index = {}
+        for arm, ei, mi, spec in self.enumerate_spectra(spectra,
+                                                        per_arm=self.amplitude_per_arm, per_exp=True,
+                                                        include_none=False,
+                                                        include_masked=False,
+                                                        mask_bits=self.mask_bits):
+
+            group = arm if self.amplitude_per_arm else None
+            mask = self.get_full_mask(spec, mask_bits=self.norm_mask_bits)
+            flux.setdefault(group, {}).setdefault(mi, []).append(spec.flux[mask])
+            index.setdefault((group, mi), []).append((arm, ei))
+
+        for group in flux:
+            if len(flux[group]) == 1:
+                # There is nothing to compare a single exposure to
+                norm = { mi: 1.0 for mi in flux[group] }
+            else:
+                norm = {}
+                for mi in flux[group]:
+                    f = np.concatenate(flux[group][mi])
+                    norm[mi] = float(np.median(f)) if f.size > 0 else np.nan
+
+                    if not norm[mi] > 0:
+                        raise ValueError(f'Cannot determine the flux scale of the exposure with (arm, index) '
+                                         f'{index[(group, mi)]}: the median flux of {f.size} valid pixels is {norm[mi]}.')
+
+                mean = float(np.mean(list(norm.values())))
+                norm = { mi: norm[mi] / mean for mi in norm }
+
+            for mi in norm:
+                for arm, ei in index[(group, mi)]:
+                    spec_norm_exp[arm][ei] = norm[mi]
+
+        logger.info(f'Relative flux scale of the exposures: {spec_norm_exp}')
+
+        return spec_norm_exp
 
     def process_spectrum(self, state, arm, i, spectrum):
         """
@@ -856,7 +943,8 @@ class TempFit():
         Spectrum
             Preprocessed spectrum
         
-        This step currently consist only of normalizing the flux with a factor.
+        This step currently consist only of normalizing the flux with a factor and, when
+        amplitudes are fitted per exposure, with the relative flux scale of the exposure.
         """
 
         # Do not modifiy the original observed spectrum
@@ -865,6 +953,10 @@ class TempFit():
         # Normalize flux and flux_err
         if state.spec_norm is not None:
             spec.multiply(1.0 / state.spec_norm)
+
+        # Bring the exposures to the same flux level
+        if state.spec_norm_exp is not None:
+            spec.multiply(1.0 / state.spec_norm_exp[arm][i])
 
         # Determine the binary mask used for template fitting
         spec.mask = self.get_full_mask(spec)
@@ -1288,7 +1380,7 @@ class TempFit():
         if self.use_error and spec.flux_err is not None:
             mask &= ~np.isnan(spec.flux_err)
             with np.errstate(divide='ignore', invalid='ignore'):
-                mask &= (spec.flux_err / spec.flux) > 1e-5
+                mask &= np.abs(spec.flux_err / spec.flux) > 1e-5
 
         return mask
 
@@ -2179,10 +2271,14 @@ class TempFit():
         # matrix elements during calculations stay around unity
         # TODO: this has side effect, should add spec_norm and temp_norm to the state instead?
         if self.spec_norm is None or self.temp_norm is None:
-            state.spec_norm, state.temp_norm = self.get_normalization(state, spectra, templates, state.rv_0)
+            state.spec_norm, state.temp_norm, state.spec_norm_exp = \
+                self.get_normalization(state, spectra, templates, state.rv_0)
+        elif self.amplitude_per_exp and self.spec_norm_exp is None:
+            raise ValueError('When the normalization is specified, `spec_norm_exp` is also required to fit the amplitudes per exposure.')
         else:
             state.spec_norm = self.spec_norm
             state.temp_norm = self.temp_norm
+            state.spec_norm_exp = self.spec_norm_exp
 
         # Determine the (buffered) wavelength limit in which the templates will be convolved
         # with the PSF. This should be slightly larger than the observed wavelength range.
@@ -2787,7 +2883,8 @@ class TempFit():
         pp_temps: dict of list of Spectrum
             Preprocessed templates that match the wave grid of the observed spectra
         corrections: dict of list of np.ndarray
-            Correction model for each arm and exposure
+            Correction model for each arm and exposure, including the relative flux scale
+            of the exposures.
         correction_masks: dict of list of np.ndarray
             Correction model masks for each arm and exposure
         """
@@ -2796,6 +2893,15 @@ class TempFit():
         pp_temps = self.preprocess_templates(state, spectra, templates, rv, ebv)
         
         corrections, correction_masks = self.correction_model.eval_correction(state, pp_specs, pp_temps, a=a)
+
+        # The correction model is fitted to the exposures after bringing them to the same flux
+        # level, so multiply it with the scale to match the original flux of each exposure.
+        if state.spec_norm_exp is not None and corrections is not None:
+            corrections = {
+                arm: [ corr * state.spec_norm_exp[arm][ei] if corr is not None else None
+                       for ei, corr in enumerate(corrections[arm]) ]
+                for arm in corrections
+            }
 
         return pp_specs, pp_temps, corrections, correction_masks
 

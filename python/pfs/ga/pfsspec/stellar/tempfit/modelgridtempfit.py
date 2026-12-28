@@ -1111,15 +1111,18 @@ class ModelGridTempFit(TempFit):
         # matrix elements during calculations stay around unity
         # TODO: this has side effect, should add spec_norm and temp_norm to the state instead?
         if self.spec_norm is None or self.temp_norm is None:
-            state.spec_norm, state.temp_norm = self.get_normalization(
+            state.spec_norm, state.temp_norm, state.spec_norm_exp = self.get_normalization(
                 state,
                 spectra,
                 rv_0=state.rv_0,
                 params_0=state.params_0,
                 params_fixed=state.params_fixed)
+        elif self.amplitude_per_exp and self.spec_norm_exp is None:
+            raise ValueError('When the normalization is specified, `spec_norm_exp` is also required to fit the amplitudes per exposure.')
         else:
             state.spec_norm = self.spec_norm
             state.temp_norm = self.temp_norm
+            state.spec_norm_exp = self.spec_norm_exp
 
         # Preprocess the spectra
         state.pp_spec = self.preprocess_spectra(state, spectra)

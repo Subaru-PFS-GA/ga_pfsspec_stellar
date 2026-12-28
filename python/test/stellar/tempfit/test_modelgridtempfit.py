@@ -58,10 +58,10 @@ class TestModelGridTempFit(TempFitTestBase):
         state = self.init_tempfit_state(tempfit, {'mr': spec}, {'mr': temp})
 
         # Provide the templates
-        spec_norm, temp_norm = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
+        spec_norm, temp_norm, spec_norm_exp = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
 
         # Provide the template parameters
-        spec_norm, temp_norm = tempfit.get_normalization(state, {'mr': spec}, M_H=-1.5, T_eff=4000, log_g=1, a_M=0, C=0, C_M=0)
+        spec_norm, temp_norm, spec_norm_exp = tempfit.get_normalization(state, {'mr': spec}, M_H=-1.5, T_eff=4000, log_g=1, a_M=0, C=0, C_M=0)
     
     def test_get_param_packing_functions_params(self):
         tempfit = self.get_tempfit()

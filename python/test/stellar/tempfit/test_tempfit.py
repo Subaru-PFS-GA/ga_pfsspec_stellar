@@ -636,7 +636,56 @@ class TestTempFit(TempFitTestBase):
         spec = self.get_observation(rv=125)
 
         state = self.init_tempfit_state(tempfit, {'mr': spec}, {'mr': temp})
-        state.spec_norm, state.temp_norm = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
+        state.spec_norm, state.temp_norm, state.spec_norm_exp = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
+
+        # No scales are calculated when the amplitudes are the same for every exposure
+        self.assertIsNone(state.spec_norm_exp)
+
+    def test_get_normalization_per_exp(self):
+        def get_spectrum(level, mask=None):
+            spec = Spectrum()
+            spec.wave = np.linspace(3000, 6000, 3000)
+            spec.flux = np.full_like(spec.wave, level)
+            spec.flux_err = np.full_like(spec.wave, 0.1)
+            spec.mask = np.zeros(spec.wave.shape, dtype=int) if mask is None else mask
+            return spec
+
+        tempfit = self.get_tempfit()
+        tempfit.amplitude_per_arm = True
+        tempfit.amplitude_per_exp = True
+
+        # Each arm is normalized independently, the mean is one and missing exposures are skipped
+        specs = { 'b': [ get_spectrum(1.0), None, get_spectrum(3.0) ], 'r': [ None, get_spectrum(5.0), None ] }
+        norm = tempfit.get_normalization_per_exp(specs)
+        self.assertEqual({ 'b': [ 0.5, None, 1.5 ], 'r': [ None, 1.0, None ] }, norm)
+
+        # Single exposures which are not in a list
+        self.assertEqual({ 'b': [ 1.0 ] }, tempfit.get_normalization_per_exp({ 'b': get_spectrum(1.0) }))
+
+        # Pixels masked by the normalization bits are ignored, even if they are used for fitting
+        mask = np.zeros(3000, dtype=int)
+        mask[:2000] = 2
+        specs = { 'b': [ get_spectrum(1.0, mask=mask), get_spectrum(3.0) ] }
+        specs['b'][0].flux[:2000] = 100.0
+        tempfit.mask_bits = 1
+        tempfit.norm_mask_bits = 3
+        self.assertEqual({ 'b': [ 0.5, 1.5 ] }, tempfit.get_normalization_per_exp(specs))
+
+        # Negative pixels are included
+        specs = { 'b': [ get_spectrum(1.0), get_spectrum(3.0) ] }
+        specs['b'][0].flux[:1400] = -1.0
+        specs['b'][0].flux[1400:1600] = 0.5
+        npt.assert_allclose(tempfit.get_normalization_per_exp(specs)['b'], [ 0.5 / 1.75, 3.0 / 1.75 ])
+
+        # No signal
+        specs = { 'b': [ get_spectrum(-1.0), get_spectrum(3.0) ] }
+        with self.assertRaises(ValueError):
+            tempfit.get_normalization_per_exp(specs)
+
+        # The same amplitude for all arms
+        tempfit.amplitude_per_arm = False
+        specs = { 'b': [ get_spectrum(1.0), get_spectrum(3.0) ], 'r': [ None, get_spectrum(3.0) ] }
+        self.assertEqual({ 'b': [ 0.5, 1.5 ], 'r': [ None, 1.5 ] }, tempfit.get_normalization_per_exp(specs))
 
     def test_process_spectrum(self):
         tempfit = self.get_tempfit()
@@ -646,7 +695,7 @@ class TestTempFit(TempFitTestBase):
         state = self.init_tempfit_state(tempfit, {'mr': spec}, {'mr': temp})
         sp = tempfit.process_spectrum(state, '', 0, spec)
 
-        state.spec_norm, state.temp_norm = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
+        state.spec_norm, state.temp_norm, state.spec_norm_exp = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
         sp = tempfit.process_spectrum(state, '', 0, spec)
 
     def test_process_template(self):
@@ -662,7 +711,7 @@ class TestTempFit(TempFitTestBase):
         state = self.init_tempfit_state(tempfit, {'mr': spec}, {'mr': temp})
         tm = tempfit.process_template(state, 'mr', temp, spec, 100, psf=psf)
 
-        state.spec_norm, state.temp_norm = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
+        state.spec_norm, state.temp_norm, state.spec_norm_exp = tempfit.get_normalization(state, {'mr': spec}, {'mr': temp})
         temp = self.get_template(M_H=-1.5, T_eff=4000, log_g=1, a_M=0, C_M=0)
         state = self.init_tempfit_state(tempfit, {'mr': spec}, {'mr': temp})
         tm = tempfit.process_template(state, 'mr', temp, spec, 100, psf=psf)

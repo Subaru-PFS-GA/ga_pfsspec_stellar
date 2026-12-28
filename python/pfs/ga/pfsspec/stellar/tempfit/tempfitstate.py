@@ -27,6 +27,7 @@ class TempFitState():
             self.a_err = None
 
             self.spec_norm = None
+            self.spec_norm_exp = None
             self.temp_norm = None
             self.template_wlim = None
 
@@ -69,6 +70,7 @@ class TempFitState():
             self.a_err = safe_deep_copy(orig.a_err)
 
             self.spec_norm = orig.spec_norm
+            self.spec_norm_exp = safe_deep_copy(orig.spec_norm_exp)
             self.temp_norm = orig.temp_norm
             self.template_wlim = safe_deep_copy(orig.template_wlim)
 
