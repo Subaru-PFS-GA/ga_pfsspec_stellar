@@ -131,6 +131,36 @@ class TestTempFitContNorm(TempFitTestBase):
         self.assertEqual(4, len(models))
         self.assertIsInstance(models[0], Spline)
 
+    def test_get_model_mask(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                continuum_fit=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        # Mask the ends and a range in the middle
+        for arm in specs:
+            for spec in specs[arm]:
+                spec.mask = np.full(spec.wave.shape, True)
+                spec.mask[:100] = False
+                spec.mask[3901:] = False
+                spec.mask[2000:2100] = False
+
+        tempfit.init_correction_models(specs, rv_bounds=(-500, 500), force=True)
+        tempfit.append_corrections_and_templates(state, specs, temps, rv_real)
+
+        # The continuum is valid between the first and last fitted pixels, including the gap
+        for arm in specs:
+            for ei in range(len(specs[arm])):
+                ix = np.flatnonzero(state.pp_spec[arm][ei].mask)
+                mask = tempfit.get_model_mask(state, arm, ei)
+                self.assertTrue(np.all(mask[ix[0]:ix[-1] + 1]))
+                self.assertFalse(np.any(mask[:ix[0]]))
+                self.assertFalse(np.any(mask[ix[-1] + 1:]))
+
     def test_get_coeff_count(self):
         tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
             self.get_initialized_tempfit(

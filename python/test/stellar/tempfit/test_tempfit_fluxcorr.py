@@ -166,6 +166,68 @@ class TestTempFitFluxCorr(TempFitTestBase):
             self.assertEqual(gt_amp_count, amp_count)
             self.assertEqual(gt_coeff_count, coeff_count)
 
+    def test_get_valid_mask(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                flux_correction=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        # Mask the ends and a range in the middle, more pixels in the second exposure
+        def set_mask(spec, first, last):
+            spec.mask = np.full(spec.wave.shape, True)
+            spec.mask[:first] = False
+            spec.mask[last + 1:] = False
+            spec.mask[2000:2100] = False
+
+        for arm in specs:
+            set_mask(specs[arm][0], 100, 3900)
+            set_mask(specs[arm][1], 200, 3800)
+
+        def get_valid_range(**kwargs):
+            for k, v in kwargs.items():
+                setattr(tempfit.correction_model, k, v)
+            tempfit.reset()
+            tempfit.init_correction_models(specs, rv_bounds=(-500, 500), force=True)
+            _, _, _, masks = tempfit.eval_correction(state, specs, temps, rv_real)
+
+            res = {}
+            for arm in masks:
+                res[arm] = []
+                for mask in masks[arm]:
+                    if mask is not None:
+                        ix = np.flatnonzero(mask)
+                        # The masked range in the middle must be valid
+                        self.assertEqual(ix[-1] - ix[0] + 1, ix.size)
+                        res[arm].append((ix[0], ix[-1]))
+                    else:
+                        res[arm].append(None)
+            return res
+
+        # The function is shared by the exposures, so the widest range is valid in both
+        res = get_valid_range(flux_corr_per_arm=True, flux_corr_per_exp=False)
+        self.assertEqual({ 'b': [(100, 3900)] * 2, 'mr': [(100, 3900)] * 2 }, res)
+
+        # Each exposure has its own function
+        res = get_valid_range(flux_corr_per_arm=True, flux_corr_per_exp=True)
+        self.assertEqual({ 'b': [(100, 3900), (200, 3800)], 'mr': [(100, 3900), (200, 3800)] }, res)
+
+        # Single function for all arms, the ends facing the other arm are interpolated
+        res = get_valid_range(flux_corr_per_arm=False, flux_corr_per_exp=False)
+        self.assertEqual({ 'b': [(100, 4095)] * 2, 'mr': [(0, 3900)] * 2 }, res)
+
+        # Constant amplitude only, nothing to extrapolate
+        res = get_valid_range(use_flux_corr=False)
+        self.assertEqual({ 'b': [(0, 4095)] * 2, 'mr': [(0, 4095)] * 2 }, res)
+
+        # Missing exposure
+        specs['b'][0] = None
+        res = get_valid_range(use_flux_corr=True, flux_corr_per_arm=True, flux_corr_per_exp=False)
+        self.assertEqual({ 'b': [None, (200, 3800)], 'mr': [(100, 3900)] * 2 }, res)
+
     def test_get_eval_flux_corr_basis(self):
         tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
             self.get_initialized_tempfit(

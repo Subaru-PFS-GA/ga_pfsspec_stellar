@@ -32,6 +32,7 @@ class TempFitState():
             self.template_wlim = None
 
             self.pp_spec = None
+            self.correction_mask = None     # Pixels where the correction model can be trusted
             self.log_L_fun = None
             self.pack_params = None
             self.unpack_params = None
@@ -75,6 +76,7 @@ class TempFitState():
             self.template_wlim = safe_deep_copy(orig.template_wlim)
 
             self.pp_spec = orig.pp_spec if spectra is None else None
+            self.correction_mask = orig.correction_mask if spectra is None else None
             self.log_L_fun = orig.log_L_fun
             self.pack_params = orig.pack_params
             self.unpack_params = orig.unpack_params

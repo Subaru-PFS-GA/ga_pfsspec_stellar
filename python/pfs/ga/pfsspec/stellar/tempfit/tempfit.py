@@ -2912,7 +2912,8 @@ class TempFit():
             Correction model for each arm and exposure, including the relative flux scale
             of the exposures.
         correction_masks: dict of list of np.ndarray
-            Correction model masks for each arm and exposure
+            Masks of the pixels where the correction model can be trusted, for each arm
+            and exposure.
         """
 
         pp_specs = self.preprocess_spectra(state, spectra)
@@ -2980,6 +2981,9 @@ class TempFit():
         # Evaluate the correction model at the best fit parameters
         state.pp_spec, state.pp_temp, corrections, correction_masks = self.eval_correction(state, spectra, templates, rv_fit, ebv=ebv_fit, a=a_fit)
 
+        # Keep the mask of the pixels where the correction model can be trusted
+        state.correction_mask = correction_masks
+
         # At this point spectra.flux is in physical, observed units,
         # pp_spec.flux is observed flux scaled to unity and pp_temp.flux is scaled to unity.
 
@@ -3043,6 +3047,22 @@ class TempFit():
 
         return spectra, state.pp_temp
     
+    def get_model_mask(self, state, arm, ei):
+        """
+        Return the mask of the pixels of an exposure where the best fit model can be trusted.
+        These are the pixels where the template is available and the correction model, either
+        flux correction or continuum, is not extrapolated.
+
+        It must be called after `append_corrections_and_templates`.
+        """
+
+        mask = np.isfinite(state.pp_temp[arm][ei].flux)
+
+        if state.correction_mask is not None:
+            mask &= state.correction_mask[arm][ei]
+
+        return mask
+
     def multiply_spectra(self, spectra, factor, observed_only=False, model_only=False):
         for arm in spectra:
             for spec in spectra[arm]:

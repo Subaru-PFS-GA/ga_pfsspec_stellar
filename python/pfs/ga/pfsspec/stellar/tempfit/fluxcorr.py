@@ -281,6 +281,49 @@ class FluxCorr(CorrectionModel):
 
         return mask
 
+    def get_valid_mask(self, state, pp_spec, pp_temp):
+        """
+        Return the mask of the pixels where the flux correction can be trusted, for each
+        arm and exposure. The value is None for the exposures that are not included in the fit.
+
+        The flux correction is trusted between the first and last pixels it was fitted to,
+        including any masked or excluded range in between, where it is interpolated. It is not
+        trusted outside this range because extrapolated polynomials can take any value.
+
+        The range is determined for each flux correction function, so when multiple exposures
+        or arms share the same function, all of their pixels are considered together.
+        """
+
+        def enumerate_spectra():
+            return self.tempfit.enumerate_spectra(pp_spec,
+                                                  per_arm=self.flux_corr_per_arm,
+                                                  per_exp=self.flux_corr_per_exp,
+                                                  include_none=False,
+                                                  include_masked=False,
+                                                  mask_bits=self.tempfit.mask_bits)
+
+        fit_mask = self.get_fit_mask(state, pp_spec, pp_temp)
+
+        # Find the wavelength range covered by the fitted pixels of each flux correction function
+        wlim = {}
+        for arm, ei, mi, spec in enumerate_spectra():
+            wave = spec.wave[fit_mask[arm][ei]]
+            if wave.size > 0:
+                wmin, wmax = wlim.get(mi, (np.inf, -np.inf))
+                wlim[mi] = (min(wmin, wave.min()), max(wmax, wave.max()))
+
+        mask = { arm: [ None ] * len(pp_spec[arm]) for arm in pp_spec }
+        for arm, ei, mi, spec in enumerate_spectra():
+            if not self.use_flux_corr:
+                # The amplitude is constant, there is nothing to extrapolate
+                mask[arm][ei] = np.full(spec.wave.shape, True)
+            elif mi in wlim:
+                mask[arm][ei] = (wlim[mi][0] <= spec.wave) & (spec.wave <= wlim[mi][1])
+            else:
+                mask[arm][ei] = np.full(spec.wave.shape, False)
+
+        return mask
+
     def calculate_phi_chi(self, state, spectra, templates, rv):
         """
         Calculate the log-likelihood of an observed spectrum for a template with RV.
@@ -682,10 +725,11 @@ class FluxCorr(CorrectionModel):
         corrections : dict
             Flux corrections, keyed by arm and exposure.
         correction_masks : dict
-            Masks for the flux corrections vectors, keyed by arm and exposure.
+            Masks of the pixels where the flux correction can be trusted, keyed by arm
+            and exposure. See `get_valid_mask`.
         """
 
-        def eval_flux_corr(temp, basis, mask, a):
+        def eval_flux_corr(basis, a):
             # Evaluate the flux correction model
 
             if self.use_flux_corr:
@@ -695,7 +739,7 @@ class FluxCorr(CorrectionModel):
                 # This is an amplitude only
                 corr = a
 
-            return corr, mask
+            return corr
 
         if a is None:
             a = self.calculate_coeffs(state, pp_specs, pp_temps)
@@ -703,17 +747,14 @@ class FluxCorr(CorrectionModel):
         bases, basis_size, basis_mask, wave_mask = self.get_flux_corr_basis(pp_specs)
 
         corrections = { arm: [] for arm in pp_specs }
-        correction_masks = { arm: [] for arm in pp_specs }
+        correction_masks = self.get_valid_mask(state, pp_specs, pp_temps)
 
         for arm in pp_specs:
-            for ei, (spec, temp) in enumerate(zip(pp_specs[arm], pp_temps[arm])):
+            for ei, spec in enumerate(pp_specs[arm]):
                 if spec is not None and bases[arm][ei] is not None:
-                    corr, mask = eval_flux_corr(temp, bases[arm][ei], wave_mask[arm][ei], a)
-                    corrections[arm].append(corr)
-                    correction_masks[arm].append(mask)
+                    corrections[arm].append(eval_flux_corr(bases[arm][ei], a))
                 else:
                     corrections[arm].append(None)
-                    correction_masks[arm].append(None)
 
         return corrections, correction_masks
 
