@@ -285,8 +285,6 @@ class FluxCorr(CorrectionModel):
 
     def get_fit_mask(self, state, pp_spec, pp_temp):
 
-        # NOTE: this should be consistent with eval_phi_chi
-
         # Evaluate the basis functions or look them up in the cache
         bases, basis_size, model_masks, basis_masks = self.get_flux_corr_basis(pp_spec)
 
@@ -360,19 +358,24 @@ class FluxCorr(CorrectionModel):
         phi_0, chi_0, ndf_0 = self.eval_phi_chi(pp_specs, pp_temps)
         return self.eval_phi_chi(pp_specs, pp_temps)
 
-    def eval_phi_chi(self, pp_spec, pp_temp):
+    def eval_phi_chi(self, pp_spec, pp_temp, fit_mask=None):
         """
         Calculate the log-likelihood of an observed spectrum for a template with RV.
 
         It assumes that the templates are already convolved down to the instrumental
         resolution, shifted to some RV and resampled to the detector pixels.
+
+        If `fit_mask` is not provided, it is calculated with `get_fit_mask`.
         """
+
+        if fit_mask is None:
+            fit_mask = self.get_fit_mask(None, pp_spec, pp_temp)
 
         # Size of phi and chi is amp_count + coeff_count
         amp_count, param_count, coeff_count = self.get_param_counts(pp_spec)
 
         # Evaluate the basis functions or look them up in the cache
-        bases, basis_size, model_masks, basis_masks = self.get_flux_corr_basis(pp_spec)
+        bases, basis_size, model_masks, _ = self.get_flux_corr_basis(pp_spec)
 
         # Sum up log_L contributions from spectrum - template pairs
         phi = np.zeros((coeff_count,))
@@ -388,10 +391,7 @@ class FluxCorr(CorrectionModel):
             temp = pp_temp[arm][ei]
             basis = bases[arm][ei]
             model_mask = model_masks[arm][ei]
-            basis_mask = basis_masks[arm][ei]
-
-            # Combine masks
-            wave_mask = spec.mask & temp.mask & basis_mask
+            wave_mask = fit_mask[arm][ei]
 
             # Weight from the spectrum (flux_err)
             if spec.sigma2 is not None:
@@ -484,6 +484,56 @@ class FluxCorr(CorrectionModel):
 
         return phi, chi, ndf
     
+    def eval_M(self, pp_spec, pp_temp, fit_mask=None):
+        """
+        Evaluate the design matrix of the linear model of the flux correction, i.e. the basis
+        functions multiplied by the template and divided by the flux error. The product with
+        the flux correction coefficients is the best fit model in units of the flux error.
+
+        Parameters
+        ----------
+        pp_spec : dict of list of Spectrum
+            Preprocessed spectra for each arm and exposure
+        pp_temp : dict of list of Spectrum
+            Preprocessed templates for each arm and exposure
+        fit_mask : dict of list of ndarray
+            Mask of the pixels included in the fit. If not provided, it is calculated
+            with `get_fit_mask`.
+
+        Returns
+        -------
+        ndarray
+            Design matrix with the shape of (pixels, coefficients). Pixels of all arms and
+            exposures are concatenated.
+        """
+
+        # NOTE: this should be consistent with eval_phi_chi
+
+        if fit_mask is None:
+            fit_mask = self.get_fit_mask(None, pp_spec, pp_temp)
+
+        bases, _, _, _ = self.get_flux_corr_basis(pp_spec)
+
+        A = []
+        for arm, ei, mi, spec in self.tempfit.enumerate_spectra(pp_spec,
+                                                                per_arm=False, per_exp=False,
+                                                                include_none=False,
+                                                                include_masked=False,
+                                                                mask_bits=self.tempfit.mask_bits):
+
+            temp = pp_temp[arm][ei]
+            mask = fit_mask[arm][ei]
+
+            weight = np.ones(mask.sum())
+            if spec.sigma2 is not None:
+                weight /= spec.sigma2[mask]
+            if self.tempfit.use_weight and temp.weight is not None:
+                weight *= temp.weight[mask] / temp.weight[temp.mask].sum() * temp.mask.sum()
+
+            A.append(bases[arm][ei][mask] * (temp.flux[mask] * np.sqrt(weight))[:, None])
+
+        return np.concatenate(A)
+
     def eval_a(self, phi, chi):
         if not self.use_flux_corr:
             a = phi / chi
