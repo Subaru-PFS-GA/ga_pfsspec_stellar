@@ -150,9 +150,11 @@ class ModelGridReader(GridReader):
         them. The flux is always kept because the pipeline steps rely on it.
         """
 
-        for name in spec.MODEL_VECTORS + spec.LINE_VECTORS:
-            if name not in self.grid.config.value_names:
-                setattr(spec, name, None)
+        for key in spec.MODEL_VECTORS + spec.LINE_VECTORS:
+            key = key if isinstance(key, tuple) else (key,)
+            for name in key:
+                if name not in self.grid.config.value_names:
+                    setattr(spec, name, None)
 
     def convert_values(self, spec):
         """
