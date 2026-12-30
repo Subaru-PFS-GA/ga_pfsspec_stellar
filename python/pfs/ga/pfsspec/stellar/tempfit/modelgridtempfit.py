@@ -1968,8 +1968,8 @@ class ModelGridTempFit(TempFit):
         template parameters one by one, using the Hessian of log L.
 
         These errors neglect the correlations between the parameters, so they are usually too
-        small. They are only necessary when `get_cov_method` of the correction model returns 'hessian',
-        because then the covariance matrix often cannot be calculated.
+        small. They are a fallback for the case when `calculate_cov_ml` cannot calculate the
+        covariance matrix. The flag BADERROR is updated based on the new errors.
         """
         
         if state.rv_fixed:
@@ -1986,7 +1986,11 @@ class ModelGridTempFit(TempFit):
                 mode='rv', method='hessian',
                 pp_spec=state.pp_spec)
             
-            with np.errstate(invalid='warn'):
+            # If the Hessian is singular or negative, we cannot determine the error
+            if C is None or np.isnan(C.item()) or C.item() <= 0:
+                state.rv_err = np.nan
+                logger.warning("Could not calculate the error for the RV, possibly singular Hessian.")
+            else:
                 state.rv_err = np.sqrt(C.item())
 
         # Error of the parameters one by one
@@ -2026,7 +2030,22 @@ class ModelGridTempFit(TempFit):
         for i, p in enumerate(state.params_fixed):
             state.params_err[p] =  0.0
 
+        self._check_errors_missing(state, state.params_free + ([] if state.rv_fixed else [ 'v_los' ]))
+
         return ModelGridTempFitResults.from_state(state), state
+
+    def _check_errors_missing(self, state, params):
+        """
+        Set the flag BADERROR if the error of any of the listed parameters is missing,
+        otherwise clear it.
+        """
+
+        errors = [ state.rv_err if p == 'v_los' else state.params_err[p] for p in params ]
+        if not np.all(np.isfinite(errors)):
+            state.flags |= TempFitFlag.BADERROR
+            logger.warning(f"Some of the errors of the parameters {params} could not be calculated.")
+        else:
+            state.flags &= ~TempFitFlag.BADERROR
 
     def get_params_for_diff(self, state, exclude_edge=False):
         """
@@ -2193,8 +2212,8 @@ class ModelGridTempFit(TempFit):
 
         The errors of the parameters included in the covariance matrix are updated from the
         diagonal, so they account for the correlations between the parameters. If the covariance
-        matrix cannot be calculated, the flag BADCOV is set and the errors are left unchanged, i.e.
-        they are the uncorrelated errors if `calculate_error_ml` was called before, otherwise nan.
+        matrix cannot be calculated, the flag BADCOV is set and the errors are left unchanged. In
+        this case, call `calculate_error_ml` to get the uncorrelated errors.
         The flag BADERROR is set if any of the errors is missing.
         """
         
@@ -2261,10 +2280,7 @@ class ModelGridTempFit(TempFit):
             state.params_err[p] = 0.0
 
         # Flag the results if any of the errors is missing
-        errors = [ state.rv_err if p == 'v_los' else state.params_err[p] for p in state.cov_params ]
-        if not np.all(np.isfinite(errors)):
-            state.flags |= TempFitFlag.BADERROR
-            logger.warning(f"Some of the errors of the parameters {state.cov_params} could not be calculated.")
+        self._check_errors_missing(state, state.cov_params)
 
         return ModelGridTempFitResults.from_state(state), state
 

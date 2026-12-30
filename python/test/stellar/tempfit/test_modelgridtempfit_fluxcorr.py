@@ -603,6 +603,20 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
         res, state = tempfit.calculate_cov_ml(state)
         self.assertEqual(TempFitFlag.BADERROR, res.flags & TempFitFlag.BADERROR)
 
+        # The uncorrelated errors are the fallback, no error is missing anymore
+        tempfit.calculate_F = lambda *args, **kwargs: (np.array([[-4.0]]), np.array([[0.25]]))
+        res, state = tempfit.calculate_error_ml(state)
+        self.assertEqual(TempFitFlag.BADCOV, res.flags & (TempFitFlag.BADCOV | TempFitFlag.BADERROR))
+        self.assertEqual({ 'M_H': 0.5, 'T_eff': 0.5, 'log_g': 0.5, 'a_M': 0.5, 'C': 0.0 }, res.params_err)
+        self.assertEqual(0.5, res.rv_err)
+
+        # The uncorrelated errors cannot be calculated either
+        tempfit.calculate_F = lambda *args, **kwargs: (np.zeros((1, 1)), None)
+        res, state = tempfit.calculate_error_ml(state)
+        self.assertEqual(TempFitFlag.BADERROR, res.flags & TempFitFlag.BADERROR)
+        self.assertTrue(np.isnan(res.rv_err))
+        self.assertTrue(np.isnan(res.params_err['T_eff']))
+
     def test_calculate_cov_ml_param_edge(self):
         # The best fit is exactly at the upper limit of the bounds and the prior
         params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
