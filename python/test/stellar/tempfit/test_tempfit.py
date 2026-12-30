@@ -786,15 +786,14 @@ class TestTempFit(TempFitTestBase):
         self.assertEqual({ 'b': [ None, 0.5, 1.5 ], 'r': [ 1.0, None, None ] }, tempfit.get_normalization_per_exp(state, specs))
         self.assertEqual(TempFitFlag.OK, state.flags)
 
-        # No signal in any of the exposures of an arm, all of them are kept
+        # No signal in any of the exposures of an arm, all of them are left out
         specs = { 'b': [ get_spectrum(-1.0), get_spectrum(-3.0), None ], 'r': [ get_spectrum(1.0), get_spectrum(3.0), None ] }
-        self.assertEqual({ 'b': [ 1.0, 1.0, None ], 'r': [ 0.5, 1.5, None ] }, tempfit.get_normalization_per_exp(state, specs))
+        self.assertEqual({ 'b': [ None, None, None ], 'r': [ 0.5, 1.5, None ] }, tempfit.get_normalization_per_exp(state, specs))
         self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
 
-        # Single exposure
-        state.flags = TempFitFlag.OK
-        self.assertEqual({ 'b': [ 1.0 ] }, tempfit.get_normalization_per_exp(state, { 'b': [ get_spectrum(-1.0) ] }))
-        self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
+        # No signal at all
+        with self.assertRaises(ValueError):
+            tempfit.get_normalization_per_exp(state, { 'b': [ get_spectrum(-1.0) ] })
 
         # The same amplitude for all arms
         tempfit.amplitude_per_arm = False

@@ -684,21 +684,39 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
             for a, b in zip(res['missing'], res[name]):
                 npt.assert_allclose(a, b, rtol=1e-6)
 
-        # No signal in any of the exposures of the arm, everything is fitted and the flag is kept
-        tempfit, state = get_state(all_negative)
-        self.assertEqual([ 1.0, 1.0, 1.0 ], state.spec_norm_exp['b'])
-        self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
-        self.assertTrue(all(s is not None for s in state.pp_spec['b']))
+        # No signal in any of the exposures of the arm, the arm must be treated as if it was missing
+        def missing_arm(specs):
+            specs['b'] = [ None, None, None ]
 
-        state, _, _ = tempfit.guess_rv_ml(state)
-        self.assertTrue(state.flags & TempFitFlag.NOSIGNAL)
+        res = {}
+        for name, modify in dict(missing=missing_arm, negative=all_negative).items():
+            tempfit, state = get_state(modify)
+            self.assertEqual([ None, None, None ], state.spec_norm_exp['b'])
+            self.assertEqual([ None, None, None ], state.pp_spec['b'])
+            self.assertEqual([ 'mr' ], list(state.template_wlim.keys()))
 
-        # The model cannot be trusted anywhere in the arm without signal
-        self.assertEqual([ 'b' ], state.arms_no_signal)
-        tempfit.append_corrections_and_templates(state, state.spectra, None, state.rv_fit, state.params_fit)
-        for i in range(3):
-            self.assertFalse(np.any(tempfit.get_model_mask(state, 'b', i)))
-            self.assertTrue(np.any(tempfit.get_model_mask(state, 'mr', i)))
+            templates, missing = tempfit.get_templates(state, state.spectra, params)
+            self.assertEqual([ 'mr' ], list(templates.keys()))
+
+            state, _, _ = tempfit.guess_rv_ml(state)
+            self.assertEqual(name == 'negative', bool(state.flags & TempFitFlag.NOSIGNAL))
+
+            specs, temps = tempfit.append_corrections_and_templates(
+                state, state.spectra, None, state.rv_fit, state.params_fit, match='template', apply_correction=False)
+            self.assertEqual([ None, None, None ], temps['b'])
+            res[name] = [ state.log_L_fun(state.x_0), state.rv_guess, *(s.flux_corr for s in specs['mr']) ]
+
+        for a, b in zip(res['missing'], res['negative']):
+            npt.assert_array_equal(a, b)
+
+        # No signal at all
+        def nothing(specs):
+            for arm in specs:
+                for spec in specs[arm]:
+                    spec.flux = spec.flux - 2 * np.nanmedian(spec.flux)
+
+        with self.assertRaises(ValueError):
+            get_state(nothing)
 
     def test_calculate_F_jacobian(self):
         # When the model matches the observations, the Hessian of log L is the same as the

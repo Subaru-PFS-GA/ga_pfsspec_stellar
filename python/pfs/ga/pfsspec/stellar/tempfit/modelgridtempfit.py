@@ -184,6 +184,10 @@ class ModelGridTempFit(TempFit):
         templates = {}
         missing = False
         for arm in spectra:
+            # There are no wavelength limits for the arms that are left out of the fit
+            if state.template_wlim is not None and arm not in state.template_wlim:
+                continue
+
             grid = self.template_grids[arm]
 
             if self.template_psf is not None:
@@ -1202,19 +1206,8 @@ class ModelGridTempFit(TempFit):
         self.init_correction_models(state.pp_spec, rv_bounds=rv_bounds, force=True)
         self.init_extinction_curves(state.pp_spec, force=True)
 
-        # Determine the (buffered) wavelength limit in which the templates will be convolved
-        # with the PSF. This should be slightly larger than the observed wavelength range.
-        if self.template_wlim is None:
-            # Use different template wlim for each arm but same for each exposure
-            state.template_wlim = {}
-            wlim = self.determine_wlim(state.pp_spec, per_arm=True, per_exp=False, rv_bounds=rv_bounds)
-        else:
-            state.template_wlim = self.template_wlim
+        self._init_template_wlim(state, rv_bounds)
 
-        for ai, arm in enumerate(state.pp_spec):
-            state.template_wlim[arm] = wlim[ai]
-            logger.debug(f"Template wavelength limits for {arm}: {wlim[ai]}")
-        
         # Get objective function, etc
         if not state.rv_fixed and len(state.params_free) > 0:
             mode = 'params_rv'

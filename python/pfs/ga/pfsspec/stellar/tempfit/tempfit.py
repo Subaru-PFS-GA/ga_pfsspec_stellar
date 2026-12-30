@@ -880,12 +880,12 @@ class TempFit():
 
         Exposures with a negative median flux have no signal, only the residuals of the sky
         subtraction, so they are left out of the fit. When there is no signal in any of the
-        exposures, all of them are kept with a scale of one and the NOSIGNAL flag is set.
+        exposures of an arm, the entire arm is left out and the NOSIGNAL flag is set.
 
         Parameters
         ----------
         state : TempFitState
-            State of the fit, only the flags and `arms_no_signal` are updated
+            State of the fit, only the flags are updated
         spectra : dict of Spectrum or dict of list of Spectrum
             Observed spectra
 
@@ -924,11 +924,10 @@ class TempFit():
 
             if len(good) == 0:
                 logger.warning(f'None of the exposures with (arm, index) {[ i for mi in norm for i in index[(group, mi)] ]} '
-                               f'has a positive median flux: {list(norm.values())}. The fit is not reliable.')
+                               f'has a positive median flux: {list(norm.values())}. All of them are left out of the fit.')
 
                 state.flags |= TempFitFlag.NOSIGNAL
-                state.arms_no_signal = sorted({ *state.arms_no_signal, *(arm for mi in norm for arm, _ in index[(group, mi)]) })
-                norm = { mi: 1.0 for mi in norm }
+                norm = { mi: None for mi in norm }
             else:
                 for mi in norm:
                     if mi not in good:
@@ -941,6 +940,9 @@ class TempFit():
             for mi in norm:
                 for arm, ei in index[(group, mi)]:
                     spec_norm_exp[arm][ei] = norm[mi]
+
+        if all(norm is None for arm in spec_norm_exp for norm in spec_norm_exp[arm]):
+            raise ValueError('There are no exposures with a positive median flux in any of the arms, there is nothing to fit.')
 
         logger.info(f'Relative flux scale of the exposures: {spec_norm_exp}')
 
@@ -2647,9 +2649,6 @@ class TempFit():
         state.flags = TempFitFlag.OK
         state.rv_flags = TempFitFlag.OK
 
-        # Initialize flux correction or continuum models for each arm and exposure
-        self.init_correction_models(spectra, rv_bounds=rv_bounds)
-
         # Calculate the pre-normalization constants. This is only here to make sure that the
         # matrix elements during calculations stay around unity
         # TODO: this has side effect, should add spec_norm and temp_norm to the state instead?
@@ -2663,25 +2662,16 @@ class TempFit():
             state.temp_norm = self.temp_norm
             state.spec_norm_exp = self.spec_norm_exp
 
-        # Determine the (buffered) wavelength limit in which the templates will be convolved
-        # with the PSF. This should be slightly larger than the observed wavelength range.
-        if self.template_wlim is None:
-            # Use different template wlim for each arm but same for each exposure
-            state.template_wlim = {}
-            wlim = self.determine_wlim(spectra, per_arm=True, per_exp=False, rv_bounds=state.rv_bounds)
-            for mi, arm in enumerate(spectra):
-                state.template_wlim[arm] = wlim[mi]
-        else:
-            state.template_wlim = self.template_wlim
-
-        for mi, arm in enumerate(spectra):
-            logger.debug(f"Template wavelength limits for {arm}: {wlim[mi]}")
-
         # Preprocess the spectra
         if pp_spec is not None:
             state.pp_spec = pp_spec
         else:
             state.pp_spec = self.preprocess_spectra(state, spectra)
+
+        # Initialize flux correction or continuum models for each arm and exposure
+        self.init_correction_models(state.pp_spec, rv_bounds=rv_bounds, force=True)
+
+        self._init_template_wlim(state, state.rv_bounds)
 
         # Get objective function, etc
         state.log_L_fun, state.pack_params, state.unpack_params, state.pack_bounds = self.get_objective_function(
@@ -2694,6 +2684,29 @@ class TempFit():
         self.__pack_everything(state)
 
         return state
+
+    def _init_template_wlim(self, state, rv_bounds):
+        """
+        Determine the (buffered) wavelength limits in which the templates will be convolved with
+        the PSF. This should be slightly larger than the observed wavelength range.
+
+        The limits are different for each arm but the same for each exposure. There are no limits
+        for the arms that are left out of the fit.
+        """
+
+        if self.template_wlim is None:
+            wlim = self.determine_wlim(state.pp_spec, per_arm=True, per_exp=False, rv_bounds=rv_bounds)
+            state.template_wlim = { arm: wlim[mi] for arm, ei, mi, spec in self.enumerate_spectra(
+                state.pp_spec,
+                per_arm=True, per_exp=False,
+                include_none=False,
+                include_masked=False,
+                mask_bits=self.mask_bits) }
+        else:
+            state.template_wlim = self.template_wlim
+
+        for arm in state.template_wlim:
+            logger.debug(f"Template wavelength limits for {arm}: {state.template_wlim[arm]}")
 
     def __pack_everything(self, state):
         """
@@ -3464,14 +3477,10 @@ class TempFit():
         """
         Return the mask of the pixels of an exposure where the best fit model can be trusted.
         These are the pixels where the template is available and the correction model, either
-        flux correction or continuum, is not extrapolated. When there is no signal in any of
-        the exposures of the arm, the model cannot be trusted anywhere.
+        flux correction or continuum, is not extrapolated.
 
         It must be called after `append_corrections_and_templates`.
         """
-
-        if arm in state.arms_no_signal:
-            return np.full(state.pp_temp[arm][ei].flux.shape, False)
 
         mask = np.isfinite(state.pp_temp[arm][ei].flux)
 
