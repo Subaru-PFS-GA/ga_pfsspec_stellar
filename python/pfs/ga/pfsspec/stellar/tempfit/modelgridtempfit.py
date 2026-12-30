@@ -682,12 +682,12 @@ class ModelGridTempFit(TempFit):
         
         return log_L, pack_params, unpack_params, pack_bounds
 
-    def check_bounds_edge(self, state, eps=1e-3):
+    def check_bounds_edge(self, state, tol=0.1):
         """
         Check if the fitted parameters are at the edge of the bounds.
         """
 
-        super().check_bounds_edge(state, eps=eps)
+        super().check_bounds_edge(state, tol=tol)
 
         for p in state.params_free:
             state.params_flags[p], state.flags = self._check_param_bounds_edge(
@@ -698,8 +698,9 @@ class ModelGridTempFit(TempFit):
                 prior=state.params_priors[p] if state.params_priors is not None and p in state.params_priors else None,
                 param_flags=state.params_flags[p],
                 all_flags=state.flags,
+                scale=state.params_scale[p],
                 main=p in self.params_main,
-                eps=eps
+                tol=tol
             )
 
     def check_prior_unlikely(self, state, lp_limit=-5):

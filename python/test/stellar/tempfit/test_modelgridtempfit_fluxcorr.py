@@ -477,6 +477,7 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
     def test_check_bounds_edge(self):
         params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
         tempfit, state = self.get_noiseless_state(params)
+        state.params_scale = dict(M_H=0.05, T_eff=50, log_g=0.1, a_M=0.05, C=0.1)
         bounds = state.params_bounds
         rv_bounds = state.rv_bounds
 
@@ -487,6 +488,26 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
             tempfit.check_bounds_edge(state)
             self.assertEqual([ p ], [ q for q in state.params_flags if state.params_flags[q] & TempFitFlag.PARAMEDGE ])
             self.assertEqual(flag, state.flags & TempFitFlag.BADCONVERGE)
+
+        # The tolerance is 0.1 times the scale of the parameter, for the bounds and for the prior
+        for p in [ 'M_H', 'T_eff', 'log_g', 'a_M' ]:
+            for d, edge in [ (0.05, True), (0.2, False) ]:
+                limits = (params[p] - d * state.params_scale[p], params[p] + 100 * state.params_scale[p])
+                for b, prior in [ (limits, None), (None, UniformDistribution(*limits)), (None, UniformDistribution(-limits[1], -limits[0])) ]:
+                    state.params_bounds = { **bounds, p: b }
+                    state.params_priors = { p: prior }
+                    state.params_fit = { **params, p: -params[p] } if prior is not None and prior.max == -limits[0] else dict(params)
+                    tempfit.check_bounds_edge(state)
+                    self.assertEqual(edge, bool(state.params_flags[p] & TempFitFlag.PARAMEDGE))
+
+        state.params_fit = dict(params)
+        state.params_priors = None
+
+        state.params_bounds = bounds
+        for d, edge in [ (0.05, True), (0.2, False) ]:
+            state.rv_bounds = (state.rv_fit - d * state.rv_scale, state.rv_fit + 100)
+            tempfit.check_bounds_edge(state)
+            self.assertEqual(edge, bool(state.rv_flags & TempFitFlag.PARAMEDGE))
 
         state.params_bounds = bounds
         state.rv_bounds = (state.rv_fit, state.rv_fit + 100)

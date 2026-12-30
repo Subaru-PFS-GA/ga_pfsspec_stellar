@@ -1844,9 +1844,13 @@ class TempFit():
         prior,
         param_flags,
         all_flags,
+        scale,
         main=True,
-        eps=1e-3
+        tol=0.1
     ):
+
+        # The tolerance is a fraction of the scale, i.e. the expected error of the parameter
+        eps = tol * scale
 
         # The parameter might have moved away from the edge since the last check
         param_flags &= ~TempFitFlag.PARAMEDGE
@@ -1861,7 +1865,7 @@ class TempFit():
 
         # Check if the param is at the edge of the prior distribution
         if not fixed and fit is not None and isinstance(prior, Distribution):
-            if prior.is_at_edge(fit):
+            if prior.is_at_edge(fit, eps=eps):
                 logger.warning(f"{name} {fit} is at the edge of the prior distribution.")
                 param_flags |= TempFitFlag.PARAMEDGE
 
@@ -1871,9 +1875,13 @@ class TempFit():
 
         return param_flags, all_flags
 
-    def check_bounds_edge(self, state, eps=1e-3):
+    def check_bounds_edge(self, state, tol=0.1):
         """
         Check if the fitted parameters are at the edge of the bounds.
+
+        A parameter is at the edge when it is closer to the limit than `tol` times its scale,
+        which is the expected error of the parameter. The default value is the same as the step of
+        the derivatives in `calculate_cov_ml`.
 
         The flag BADCONVERGE is updated: it is set when the optimizer failed or when any of the
         main parameters is at the edge. All other parameters only get their own flag.
@@ -1888,7 +1896,8 @@ class TempFit():
         state.rv_flags, state.flags = self._check_param_bounds_edge(
             'RV', state.rv_fixed, state.rv_fit, state.rv_bounds, state.rv_prior,
             state.rv_flags, state.flags,
-            eps=eps)
+            scale=state.rv_scale,
+            tol=tol)
 
     def _check_param_prior_unlikely(
         self,
