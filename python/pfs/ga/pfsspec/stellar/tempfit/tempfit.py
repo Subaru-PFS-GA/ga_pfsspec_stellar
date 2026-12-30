@@ -1824,8 +1824,12 @@ class TempFit():
         prior,
         param_flags,
         all_flags,
+        main=True,
         eps=1e-3
     ):
+
+        # The parameter might have moved away from the edge since the last check
+        param_flags &= ~TempFitFlag.PARAMEDGE
         
         if not fixed and fit is not None and bounds is not None:
             if bounds[0] is not None and np.abs(fit - bounds[0]) < eps:
@@ -1841,7 +1845,8 @@ class TempFit():
                 logger.warning(f"{name} {fit} is at the edge of the prior distribution.")
                 param_flags |= TempFitFlag.PARAMEDGE
 
-        if param_flags != 0:
+        # Only the main parameters make the entire fit bad
+        if main and (param_flags & TempFitFlag.PARAMEDGE) != 0:
             all_flags |= TempFitFlag.BADCONVERGE
 
         return param_flags, all_flags
@@ -1849,7 +1854,15 @@ class TempFit():
     def check_bounds_edge(self, state, eps=1e-3):
         """
         Check if the fitted parameters are at the edge of the bounds.
+
+        The flag BADCONVERGE is updated: it is set when the optimizer failed or when any of the
+        main parameters is at the edge. All other parameters only get their own flag.
         """
+
+        if (state.flags & (TempFitFlag.NOCONVERGE | TempFitFlag.MAXITER)) != 0:
+            state.flags |= TempFitFlag.BADCONVERGE
+        else:
+            state.flags &= ~TempFitFlag.BADCONVERGE
 
         # Check if the RV is at the edge of the bounds
         state.rv_flags, state.flags = self._check_param_bounds_edge(
@@ -1867,6 +1880,9 @@ class TempFit():
         all_flags,
         lp_limit=-5
     ):
+
+        # The parameter might have moved since the last check
+        param_flags &= ~TempFitFlag.UNLIKELYPRIOR
         
         if not fixed and fit is not None and prior is not None:
             lp = self.eval_prior(prior, fit)

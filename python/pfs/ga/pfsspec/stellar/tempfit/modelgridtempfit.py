@@ -95,6 +95,7 @@ class ModelGridTempFit(TempFit):
             self.params_steps = None         # Spec size for each parameter
             self.params_scale = None         # Scaling factor for each parameter to improve numerical stability
             self.params_bias = None          # Bias for each parameter to improve numerical stability
+            self.params_main = [ 'M_H', 'T_eff', 'log_g' ]      # The fit is bad if any of these is at the edge
         else:
             self.push_down_convolution = orig.push_down_convolution
             self.template_grids = orig.template_grids
@@ -107,6 +108,7 @@ class ModelGridTempFit(TempFit):
             self.params_steps = orig.params_steps
             self.params_scale = orig.params_scale
             self.params_bias = orig.params_bias
+            self.params_main = orig.params_main
             
     def reset(self):
         super().reset()
@@ -692,6 +694,7 @@ class ModelGridTempFit(TempFit):
                 prior=state.params_priors[p] if state.params_priors is not None and p in state.params_priors else None,
                 param_flags=state.params_flags[p],
                 all_flags=state.flags,
+                main=p in self.params_main,
                 eps=eps
             )
 
@@ -1472,10 +1475,11 @@ class ModelGridTempFit(TempFit):
         orig_state.rv_guess = state.rv_guess
         orig_state.params_guess = state.params_guess
         orig_state.log_L_guess = state.log_L_guess
+        orig_state.flags |= state.flags
 
         return orig_state, rv, log_L
 
-    def run_ml(self, state, method="Nelder-Mead"):
+    def run_ml(self, state, method="Nelder-Mead", keep_failed=True):
         """
         Given a set of spectra and template grid, find the best fit RV, as well as template
         parameters by maximizing the likelihood function. Spectra are assumed to be of the same
@@ -1486,7 +1490,13 @@ class ModelGridTempFit(TempFit):
         state: TempFitState
             State initialized by `init_state`
         method : str
-            Optimization method to use: 'bounded' or 'grid'
+            Optimization method to use: 'Nelder-Mead', 'gradient' or 'global'
+        keep_failed : bool
+            If False and the optimizer fails, including when it reaches the maximum number of
+            iterations, keep the new best fit only if its log L is better than at the starting
+            point, otherwise keep the best fit of the previous run. In both cases, the flags of
+            the previous run are kept. Use it only when refining an existing fit, starting from
+            the previous best fit.
 
         Returns
         -------
@@ -1588,7 +1598,19 @@ class ModelGridTempFit(TempFit):
         # DEBUG: Calculate the Jacobian at the end of the optimization to check for convergence
         # jac = nd.Jacobian(llh)(x_fit)
 
-        state.flags |= flags_fit
+        if not keep_failed and (flags_fit & (TempFitFlag.NOCONVERGE | TempFitFlag.MAXITER)) != 0:
+            # The optimizer often fails very close to the optimum, so the result can still be better.
+            # Note, that `llh` returns -log L.
+            log_L_diff = log_L_0 - llh(x_fit)
+            if not log_L_diff > 0:
+                logger.warning(f"Optimization using method {method} failed, keeping the previous best fit.")
+                return ModelGridTempFitResults.from_state(state), state
+
+            logger.warning(f"Optimization using method {method} failed but log L is better by {log_L_diff:.4g}, keeping the new best fit.")
+        else:
+            # The flags must describe the current fit, not the previous ones
+            state.flags &= ~(TempFitFlag.NOCONVERGE | TempFitFlag.MAXITER)
+            state.flags |= flags_fit
 
         # Scale back the optimized parameters to the original space
         x_fit = x_fit * state.scale + state.bias
@@ -1730,9 +1752,11 @@ class ModelGridTempFit(TempFit):
                 flags |= TempFitFlag.MAXITER
         else:
             logger.error(f"Optimization failed, optimizer message: {out.message}")
+            logger.warning("Polishing RV failed, keeping the previous best fit.")
             flags |= TempFitFlag.NORVPOLISH
 
-        x_fit = out.x
+        x_fit = out.x if (flags & TempFitFlag.NORVPOLISH) == 0 else x_0
+        state.flags &= ~TempFitFlag.NORVPOLISH
         state.flags |= flags
         
         # Unpack the optimized parameters, leave everything else the same
@@ -1965,12 +1989,14 @@ class ModelGridTempFit(TempFit):
     def calculate_error_ml(self, state):
         """
         Given the best fit parameters, calculate the errors of the RV and
-        template parameters one by one, using the Hessian of log L.
+        template parameters one by one, while all other parameters are kept fixed.
 
         These errors neglect the correlations between the parameters, so they are usually too
         small. They are a fallback for the case when `calculate_cov_ml` cannot calculate the
         covariance matrix. The flag BADERROR is updated based on the new errors.
         """
+
+        method = self.correction_model.get_cov_method()
         
         if state.rv_fixed:
             state.rv_err = np.nan
@@ -1982,8 +2008,8 @@ class ModelGridTempFit(TempFit):
                 state.rv_fit, state.params_fit,
                 rv_bounds=state.rv_bounds, rv_prior=state.rv_prior, rv_fixed=state.rv_fixed,
                 params_fixed=state.params_fixed,
-                step=state.rv_step,
-                mode='rv', method='hessian',
+                step=0.1 * state.rv_scale if method == 'jacobian' else state.rv_step,
+                mode='rv', method=method,
                 pp_spec=state.pp_spec)
             
             # If the Hessian is singular or negative, we cannot determine the error
@@ -1998,8 +2024,9 @@ class ModelGridTempFit(TempFit):
         for i, p in enumerate(state.params_free):
 
             # In case the parameter is on the edge of the parameter range (or the grid)
-            # we skip the error calculation
-            if (state.params_flags[p] & TempFitFlag.PARAMEDGE) != 0:
+            # we skip the error calculation because the numerical Hessian of log L is not
+            # finite there. This is not a problem for the Jacobian.
+            if method == 'hessian' and (state.params_flags[p] & TempFitFlag.PARAMEDGE) != 0:
                 state.params_err[p] = np.nan
                 logger.warning(f"Skipping error calculation for parameter {p} at the edge of the bounds.")
                 continue
@@ -2014,8 +2041,8 @@ class ModelGridTempFit(TempFit):
                 state.rv_fit, pp,
                 rv_bounds=state.rv_bounds, rv_prior=state.rv_prior, rv_fixed=state.rv_fixed,
                 params_bounds=state.params_bounds, params_priors=state.params_priors, params_fixed=pf,
-                step=1e-3,
-                mode='params', method='hessian',
+                step=0.1 * state.params_scale[p] if method == 'jacobian' else 1e-3,
+                mode='params', method=method,
                 pp_spec=state.pp_spec)
 
             # If the Hessian is singular or negative, we cannot determine the error

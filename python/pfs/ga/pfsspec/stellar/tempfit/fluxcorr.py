@@ -21,7 +21,7 @@ class FluxCorr(CorrectionModel):
             self.use_flux_corr = True           # Use flux correction. Scalar if no basis is provided, otherwise linear combination of basis functions
             self.flux_corr_type = PolynomialFluxCorrection
             self.flux_corr_degree = 5           # Flux correction degree, a single value for all arms or a dict with a value for each arm
-            self.flux_corr_rcond = 1e-8         # Regularization parameter for least squares solution
+            self.flux_corr_rcond = 1e-12        # Regularization parameter for least squares solution
             self.flux_corr_per_arm = False      # Do flux correction independently for each arm
             self.flux_corr_per_fiber = False    # Do flux correction independently for each fiber
             self.flux_corr_per_exp = False      # Do flux correction independently for each exposure

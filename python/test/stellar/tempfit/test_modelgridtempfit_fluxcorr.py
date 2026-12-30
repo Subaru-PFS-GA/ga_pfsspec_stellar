@@ -425,6 +425,98 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
 
         ax.plot(res.rv_mcmc.ravel(), res.params_mcmc['T_eff'].ravel(), '.')
 
+    def test_run_ml_failed(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        tempfit, state = self.get_noiseless_state(params)
+        state.rv_step = 1.0
+        state.params_steps = state.params_scale
+        failed = TempFitFlag.NOCONVERGE | TempFitFlag.BADCONVERGE
+        mask = failed | TempFitFlag.MAXITER
+
+        def optimizer(shift, flags):
+            return lambda x_0, *args, **kwargs: (x_0 + shift, flags)
+
+        # The first result is kept even if the optimizer fails
+        tempfit.optimize_nelder_mead = optimizer(0.1, TempFitFlag.NOCONVERGE)
+        res, state = tempfit.run_ml(state, method='Nelder-Mead')
+        params_fit, rv_fit = res.params_fit, res.rv_fit
+        self.assertEqual(failed, res.flags & mask)
+
+        # The second result is dropped if the optimizer fails and log L is worse. The starting point
+        # is the best fit, so any step makes log L worse.
+        for flag in [ TempFitFlag.NOCONVERGE, TempFitFlag.MAXITER ]:
+            tempfit.optimize_gradient = optimizer(0.2, flag)
+            res, state = tempfit.run_ml(state, method='gradient', keep_failed=False)
+            self.assertEqual(params_fit, res.params_fit)
+            self.assertEqual(rv_fit, res.rv_fit)
+            self.assertEqual(failed, res.flags & mask)
+
+        # It is kept if log L is better, but the flags still tell that no optimizer succeeded
+        state.params_0 = { **params, 'T_eff': 4080 }
+        state.rv_0 = 100.0
+        step = np.array([ (4050 - 4080) / state.params_scale[p] if p == 'T_eff' else 0.0 for p in state.params_free ] + [ 0.0 ])
+        tempfit.optimize_gradient = optimizer(step, TempFitFlag.NOCONVERGE)
+        res, state = tempfit.run_ml(state, method='gradient', keep_failed=False)
+        self.assertAlmostEqual(4050, res.params_fit['T_eff'], places=6)
+        self.assertEqual(failed, res.flags & mask)
+        params_fit = res.params_fit
+
+        # When it succeeds, the flags of the first are cleared
+        tempfit.optimize_gradient = optimizer(0.2, TempFitFlag.OK)
+        res, state = tempfit.run_ml(state, method='gradient', keep_failed=False)
+        self.assertNotEqual(params_fit['T_eff'], res.params_fit['T_eff'])
+        self.assertEqual(0, res.flags & mask)
+
+        # A failed second fit doesn't invalidate a good first one
+        params_fit = res.params_fit
+        tempfit.optimize_gradient = optimizer(0.3, TempFitFlag.NOCONVERGE)
+        res, state = tempfit.run_ml(state, method='gradient', keep_failed=False)
+        self.assertEqual(params_fit, res.params_fit)
+        self.assertEqual(0, res.flags & mask)
+
+    def test_check_bounds_edge(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        tempfit, state = self.get_noiseless_state(params)
+        bounds = state.params_bounds
+        rv_bounds = state.rv_bounds
+
+        for p, flag in [ ('M_H', TempFitFlag.BADCONVERGE), ('T_eff', TempFitFlag.BADCONVERGE),
+                         ('log_g', TempFitFlag.BADCONVERGE), ('a_M', TempFitFlag.OK) ]:
+
+            state.params_bounds = { **bounds, p: (params[p], params[p] + 1) }
+            tempfit.check_bounds_edge(state)
+            self.assertEqual([ p ], [ q for q in state.params_flags if state.params_flags[q] & TempFitFlag.PARAMEDGE ])
+            self.assertEqual(flag, state.flags & TempFitFlag.BADCONVERGE)
+
+        state.params_bounds = bounds
+        state.rv_bounds = (state.rv_fit, state.rv_fit + 100)
+        tempfit.check_bounds_edge(state)
+        self.assertEqual(TempFitFlag.PARAMEDGE, state.rv_flags)
+        self.assertEqual(TempFitFlag.BADCONVERGE, state.flags & TempFitFlag.BADCONVERGE)
+
+        # Flags are cleared when the parameter is not at the edge anymore
+        state.rv_bounds = rv_bounds
+        tempfit.check_bounds_edge(state)
+        self.assertEqual(TempFitFlag.OK, state.rv_flags)
+        self.assertEqual(TempFitFlag.OK, state.flags & TempFitFlag.BADCONVERGE)
+
+        # An unlikely prior is a warning only
+        state.params_priors = { 'log_g': NormalDistribution(-10, 0.1) }
+        tempfit.check_prior_unlikely(state)
+        tempfit.check_bounds_edge(state)
+        self.assertEqual(TempFitFlag.UNLIKELYPRIOR, state.params_flags['log_g'])
+        self.assertEqual(TempFitFlag.OK, state.flags & TempFitFlag.BADCONVERGE)
+
+    def test_guess_rv_ml_multimodal(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        for multimodal in [ False, True ]:
+            tempfit, state = self.get_noiseless_state(params)
+            tempfit.test_rv = lambda *args, **kwargs: multimodal
+            state, _, _ = tempfit.guess_rv_ml(state, method='max')
+            self.assertEqual(TempFitFlag.RVGUESSMULTIMODAL if multimodal else 0,
+                             state.flags & TempFitFlag.RVGUESSMULTIMODAL)
+            self.assertIsNone(state.templates)
+
     def test_run_mcmc(self):
         configs = [
             dict(flux_correction=False, use_priors=False, normalize=True, convolve_template=True, multiple_arms=True, multiple_exp=True),
