@@ -693,6 +693,13 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
         state, _, _ = tempfit.guess_rv_ml(state)
         self.assertTrue(state.flags & TempFitFlag.NOSIGNAL)
 
+        # The model cannot be trusted anywhere in the arm without signal
+        self.assertEqual([ 'b' ], state.arms_no_signal)
+        tempfit.append_corrections_and_templates(state, state.spectra, None, state.rv_fit, state.params_fit)
+        for i in range(3):
+            self.assertFalse(np.any(tempfit.get_model_mask(state, 'b', i)))
+            self.assertTrue(np.any(tempfit.get_model_mask(state, 'mr', i)))
+
     def test_calculate_F_jacobian(self):
         # When the model matches the observations, the Hessian of log L is the same as the
         # Fisher matrix calculated from the Jacobian. The parameters are not at the grid

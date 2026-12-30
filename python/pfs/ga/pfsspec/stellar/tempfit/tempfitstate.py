@@ -31,6 +31,7 @@ class TempFitState():
 
             self.spec_norm = None
             self.spec_norm_exp = None
+            self.arms_no_signal = []        # Arms where the median flux of all exposures is negative
             self.temp_norm = None
             self.template_wlim = None
 
@@ -78,6 +79,7 @@ class TempFitState():
 
             self.spec_norm = orig.spec_norm
             self.spec_norm_exp = safe_deep_copy(orig.spec_norm_exp)
+            self.arms_no_signal = safe_deep_copy(orig.arms_no_signal)
             self.temp_norm = orig.temp_norm
             self.template_wlim = safe_deep_copy(orig.template_wlim)
 

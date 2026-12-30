@@ -885,7 +885,7 @@ class TempFit():
         Parameters
         ----------
         state : TempFitState
-            State of the fit, only the flags are updated
+            State of the fit, only the flags and `arms_no_signal` are updated
         spectra : dict of Spectrum or dict of list of Spectrum
             Observed spectra
 
@@ -927,6 +927,7 @@ class TempFit():
                                f'has a positive median flux: {list(norm.values())}. The fit is not reliable.')
 
                 state.flags |= TempFitFlag.NOSIGNAL
+                state.arms_no_signal = sorted({ *state.arms_no_signal, *(arm for mi in norm for arm, _ in index[(group, mi)]) })
                 norm = { mi: 1.0 for mi in norm }
             else:
                 for mi in norm:
@@ -3463,10 +3464,14 @@ class TempFit():
         """
         Return the mask of the pixels of an exposure where the best fit model can be trusted.
         These are the pixels where the template is available and the correction model, either
-        flux correction or continuum, is not extrapolated.
+        flux correction or continuum, is not extrapolated. When there is no signal in any of
+        the exposures of the arm, the model cannot be trusted anywhere.
 
         It must be called after `append_corrections_and_templates`.
         """
+
+        if arm in state.arms_no_signal:
+            return np.full(state.pp_temp[arm][ei].flux.shape, False)
 
         mask = np.isfinite(state.pp_temp[arm][ei].flux)
 
