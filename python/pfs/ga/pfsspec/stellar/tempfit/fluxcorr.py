@@ -123,6 +123,15 @@ class FluxCorr(CorrectionModel):
         elif self.flux_corr is not None:
             logger.info("Flux correction model is already initialized, skipping reinitialization.")
 
+    def get_cov_method(self):
+        """
+        Return the method to calculate the Fisher matrix.
+
+        The model is linear in the flux correction coefficients, so the Jacobian can be used.
+        """
+
+        return 'jacobian'
+
     def get_coeff_count(self):
         """
         Determine the number of linear coefficients of the flux correction. Even when flux correction

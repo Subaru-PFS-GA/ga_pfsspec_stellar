@@ -583,21 +583,80 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
         # Correlated errors are never smaller than the uncorrelated ones
         self.assertGreater(res.params_err['log_g'], 1.05 * params_err['log_g'])
 
-        # Parameters at the edge are left out and their error is not updated
-        state.params_flags['a_M'] |= TempFitFlag.PARAMEDGE
-        state.params_err['a_M'] = np.nan
+        # The errors from the covariance don't depend on the uncorrelated errors
+        params_err = state.params_err.copy()
+        state.rv_err = np.nan
+        state.params_err = { p: np.nan for p in state.params_err }
         res, state = tempfit.calculate_cov_ml(state)
-        self.assertEqual(['M_H', 'T_eff', 'log_g', 'v_los'], res.cov_params)
-        self.assertEqual((4, 4), res.cov.shape)
-        self.assertTrue(np.isnan(res.params_err['a_M']))
+        self.assertEqual(0, res.flags & TempFitFlag.BADERROR)
+        self.assertEqual(params_err, res.params_err)
 
         # The covariance cannot be calculated, the errors are kept
-        params_err = state.params_err.copy()
-        tempfit.calculate_F = lambda *args, **kwargs: (np.zeros((4, 4)), None)
+        tempfit.calculate_F = lambda *args, **kwargs: (np.zeros((5, 5)), None)
         res, state = tempfit.calculate_cov_ml(state)
-        self.assertEqual(TempFitFlag.BADCOV, res.flags & TempFitFlag.BADCOV)
+        self.assertEqual(TempFitFlag.BADCOV, res.flags & (TempFitFlag.BADCOV | TempFitFlag.BADERROR))
         self.assertTrue(np.all(np.isnan(res.cov)))
-        npt.assert_equal(res.params_err, params_err)
+        self.assertEqual(params_err, res.params_err)
+
+        # There are no errors to keep
+        state.params_err['log_g'] = np.nan
+        res, state = tempfit.calculate_cov_ml(state)
+        self.assertEqual(TempFitFlag.BADERROR, res.flags & TempFitFlag.BADERROR)
+
+    def test_calculate_cov_ml_param_edge(self):
+        # The best fit is exactly at the upper limit of the bounds and the prior
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+
+        tempfit, state = self.get_noiseless_state(params)
+
+        cov = {}
+        for a_M_max in [ 0.5, 0.05 ]:
+            state.params_bounds = { **state.params_bounds, 'a_M': (-0.5, a_M_max) }
+            state.params_priors = { 'a_M': UniformDistribution(-0.5, a_M_max) }
+            tempfit.check_bounds_edge(state)
+            tempfit.check_prior_unlikely(state)
+
+            edge = TempFitFlag.PARAMEDGE if a_M_max == 0.05 else TempFitFlag.OK
+            self.assertEqual(edge, state.params_flags['a_M'])
+            self.assertEqual(TempFitFlag.OK, state.params_flags['log_g'])
+
+            # The parameter is part of the covariance and the flag is kept
+            res, state = tempfit.calculate_cov_ml(state)
+            self.assertEqual(['M_H', 'T_eff', 'log_g', 'a_M', 'v_los'], res.cov_params)
+            self.assertEqual(0, res.flags & (TempFitFlag.BADCOV | TempFitFlag.BADERROR))
+            self.assertEqual(edge, res.params_flags['a_M'])
+            cov[a_M_max] = res.cov
+
+        # The limits have no effect on the covariance
+        npt.assert_allclose(cov[0.05], cov[0.5], rtol=1e-6)
+
+    def test_get_params_for_diff(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        tempfit, state = self.get_noiseless_state(params)
+        state.params_flags['a_M'] |= TempFitFlag.PARAMEDGE
+
+        # Parameters at the edge are included by default
+        *_, params_fixed, _, params_free, diff_params, mode = tempfit.get_params_for_diff(state)
+        self.assertEqual({ 'C': 0.0 }, params_fixed)
+        self.assertEqual(['M_H', 'T_eff', 'log_g', 'a_M'], params_free)
+        self.assertEqual(params_free + [ 'v_los' ], diff_params)
+        self.assertEqual('params_rv', mode)
+
+        *_, params_fixed, _, params_free, diff_params, mode = tempfit.get_params_for_diff(state, exclude_edge=True)
+        self.assertEqual({ 'C': 0.0, 'a_M': 0.05 }, params_fixed)
+        self.assertEqual(['M_H', 'T_eff', 'log_g'], params_free)
+        self.assertEqual('params_rv', mode)
+
+        # Parameters with an unlikely prior are never excluded
+        state.params_flags['log_g'] |= TempFitFlag.UNLIKELYPRIOR
+        state.rv_flags |= TempFitFlag.UNLIKELYPRIOR
+        *_, params_free, _, mode = tempfit.get_params_for_diff(state, exclude_edge=True)
+        self.assertEqual(['M_H', 'T_eff', 'log_g'], params_free)
+        self.assertEqual('params_rv', mode)
+
+        state.rv_flags |= TempFitFlag.PARAMEDGE
+        self.assertEqual('params_rv', tempfit.get_params_for_diff(state)[-1])
+        self.assertEqual('params', tempfit.get_params_for_diff(state, exclude_edge=True)[-1])
 
     def test_calculate_cov_ml_grid_edge(self):
         # The model is not available on one side of the parameter

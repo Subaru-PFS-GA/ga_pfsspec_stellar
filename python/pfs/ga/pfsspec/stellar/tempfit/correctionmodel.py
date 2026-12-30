@@ -35,6 +35,12 @@ class CorrectionModel():
     def get_fit_mask(self, state, pp_spec, pp_temp):
         raise NotImplementedError()
 
+    def get_cov_method(self):
+        """
+        Return the method to calculate the Fisher matrix, either 'jacobian' or 'hessian'.
+        """
+        raise NotImplementedError()
+
     def append_model(self, spectra, corrections, correction_masks, normalization,
                      apply_mask=False, apply_normalization=False,
                      mask_bit=1):

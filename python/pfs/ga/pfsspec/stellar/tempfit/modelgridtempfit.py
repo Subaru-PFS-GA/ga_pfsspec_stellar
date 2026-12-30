@@ -14,7 +14,6 @@ from pfs.ga.pfsspec.core.sampling import Parameter, Distribution
 from pfs.ga.pfsspec.core.util.timer import Timer
 
 from .tempfit import TempFit
-from .fluxcorr import FluxCorr
 from .tempfitflag import TempFitFlag
 from .modelgridtempfitstate import ModelGridTempFitState
 from .modelgridtempfitresults import ModelGridTempFitResults
@@ -1966,7 +1965,11 @@ class ModelGridTempFit(TempFit):
     def calculate_error_ml(self, state):
         """
         Given the best fit parameters, calculate the errors of the RV and
-        template parameters using the Fisher matrix.
+        template parameters one by one, using the Hessian of log L.
+
+        These errors neglect the correlations between the parameters, so they are usually too
+        small. They are only necessary when `get_cov_method` of the correction model returns 'hessian',
+        because then the covariance matrix often cannot be calculated.
         """
         
         if state.rv_fixed:
@@ -2012,11 +2015,11 @@ class ModelGridTempFit(TempFit):
                 pp_spec=state.pp_spec)
 
             # If the Hessian is singular or negative, we cannot determine the error
-            if C is None or C.item() is np.nan or C.item() <= 0:
+            if C is None or np.isnan(C.item()) or C.item() <= 0:
                 state.params_err[p] = np.nan
                 logger.warning(f"Could not calculate the error for parameter {p}, possibly singular Hessian.")
             else:
-                state.params_err[p] = np.sqrt(C).item()
+                state.params_err[p] = np.sqrt(C.item())
                 logger.info(f"Uncorrelated error for the parameter {p} around {state.params_fit[p]} is {state.params_err[p]}")
                 
         # Fixed parameters have zero error
@@ -2025,23 +2028,32 @@ class ModelGridTempFit(TempFit):
 
         return ModelGridTempFitResults.from_state(state), state
 
-    def get_params_for_diff(self, state):
+    def get_params_for_diff(self, state, exclude_edge=False):
         """
         Collect the parameters for which the derivatives can be calculated,
-        i.e. not fixed and not at the edge of the parameter range.
+        i.e. not fixed and, optionally, not at the edge of the parameter range.
 
         The derivatives should be centered around the union of params_0 and params_free
+
+        Parameters
+        ----------
+        state : ModelGridTempFitState
+            State of the fit
+        exclude_edge : bool
+            If True, treat the parameters at the edge of the bounds as fixed. This is necessary
+            for the numerical Hessian of log L, which is not finite there, but it makes the errors
+            of the other parameters too small.
 
         Returns:
         --------
         params_0 : dict
-            Dictionary of initial values for the free parameters not at the edge of the bounds.
+            Dictionary of initial values for the free parameters, except the excluded ones.
         params_fixed : dict
-            Dictionary of fixed parameters and parameters at the edge of the bounds.
+            Dictionary of fixed parameters and the excluded parameters.
         params_free : list
-            List of non-rv parameters that are free.
+            List of non-rv parameters that are free, except the excluded ones.
         diff_params : list
-            List of free parameters that are not at the edge of the bounds.
+            Same as `params_free` but with the RV, if it's free.
         """
 
         params_0 = {}
@@ -2050,20 +2062,20 @@ class ModelGridTempFit(TempFit):
         params_fixed = { p: state.params_fixed[p] for p in state.params_fixed }
         
         for i, p in enumerate(state.params_free):
-            if (state.params_flags[p] & (TempFitFlag.PARAMEDGE | TempFitFlag.UNLIKELYPRIOR)) != 0:
+            if exclude_edge and (state.params_flags[p] & TempFitFlag.PARAMEDGE) != 0:
                 params_fixed[p] = state.params_fit[p]
-                logger.info(f"Excluding parameter {p} from the covariance matrix because it's at the edge of the bounds or with very unlikely prior.")
+                logger.info(f"Excluding parameter {p} from the covariance matrix because it's at the edge of the bounds.")
             else:
                 params_0[p] = state.params_fit[p]
                 params_free.append(p)
                 diff_params.append(p)
 
-        # Only include rv if it's not fixed and not on the edge or very unlikely
+        # Only include rv if it's not fixed and not excluded
         if state.rv_fixed:
             rv_fixed = True
             rv_0 = state.rv_0
             mode = 'params'
-        elif (state.rv_flags & (TempFitFlag.PARAMEDGE | TempFitFlag.UNLIKELYPRIOR)) != 0:
+        elif exclude_edge and (state.rv_flags & TempFitFlag.PARAMEDGE) != 0:
             rv_fixed = True
             rv_0 = state.rv_fit
             mode = 'params'
@@ -2181,30 +2193,31 @@ class ModelGridTempFit(TempFit):
 
         The errors of the parameters included in the covariance matrix are updated from the
         diagonal, so they account for the correlations between the parameters. If the covariance
-        matrix cannot be calculated, the errors are left unchanged, i.e. they are the uncorrelated
-        errors from `calculate_error_ml`, and the flag BADCOV is set.
+        matrix cannot be calculated, the flag BADCOV is set and the errors are left unchanged, i.e.
+        they are the uncorrelated errors if `calculate_error_ml` was called before, otherwise nan.
+        The flag BADERROR is set if any of the errors is missing.
         """
         
+        method = self.correction_model.get_cov_method()
+
         # Calculate the correlated errors from the Fisher matrix
-        # Collect the parameters that aren't on the edge or have very unlikely priors
-        # as it they would make the Hessian singular or Nan
+        # Parameters that are on the edge would make the Hessian singular or nan but
+        # they are not a problem for the Jacobian
 
         (rv_0, rv_fixed, rv_step,
          params_0, params_fixed, params_steps, params_free,
-         state.cov_params, mode) = self.get_params_for_diff(state)
+         state.cov_params, mode) = self.get_params_for_diff(state, exclude_edge=(method == 'hessian'))
         
         logger.info(f"Calculating the covariance matrix for parameters {state.cov_params} with mode `{mode}`.")
 
-        if isinstance(self.correction_model, FluxCorr):
+        if method == 'jacobian':
             # The model is linear in the flux correction coefficients. The step size is a fraction of
             # the scale, i.e. the expected error, of each parameter.
-            method = 'jacobian'
             step = [ state.params_scale[p] for p in params_free ]
             if mode == 'params_rv':
                 step.append(state.rv_scale)
             step = 0.1 * np.array(step)
         else:
-            method = 'hessian'
             step = 1e-3
 
         state.F, state.cov = self.calculate_F(
@@ -2221,7 +2234,7 @@ class ModelGridTempFit(TempFit):
         if state.cov is None or np.any(np.isnan(state.cov)):
             state.cov = np.full_like(state.F, np.nan)
             state.flags |= TempFitFlag.BADCOV
-            logger.warning(f"Could not calculate the covariance of the parameters {state.cov_params}, possibly singular Hessian.")
+            logger.warning(f"Could not calculate the covariance of the parameters {state.cov_params}, possibly singular Fisher matrix.")
         else:
             with np.errstate(all='raise'):
                 try:
@@ -2242,6 +2255,16 @@ class ModelGridTempFit(TempFit):
 
             logger.info("Errors from the covariance matrix are " +
                         ", ".join([ f"{p}={err:.4g}" for p, err in zip(state.cov_params, np.sqrt(np.diag(state.cov))) ]))
+
+        # Fixed parameters have zero error
+        for p in state.params_fixed:
+            state.params_err[p] = 0.0
+
+        # Flag the results if any of the errors is missing
+        errors = [ state.rv_err if p == 'v_los' else state.params_err[p] for p in state.cov_params ]
+        if not np.all(np.isfinite(errors)):
+            state.flags |= TempFitFlag.BADERROR
+            logger.warning(f"Some of the errors of the parameters {state.cov_params} could not be calculated.")
 
         return ModelGridTempFitResults.from_state(state), state
 

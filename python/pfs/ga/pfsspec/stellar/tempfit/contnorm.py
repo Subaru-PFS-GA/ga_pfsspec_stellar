@@ -114,6 +114,15 @@ class ContNorm(CorrectionModel):
                                                                       round_to=100,
                                                                       create_model_func=self.create_continuum_finder)
                 
+    def get_cov_method(self):
+        """
+        Return the method to calculate the Fisher matrix.
+
+        There is no design matrix for the continuum fit, so only the Hessian of log L can be used.
+        """
+
+        return 'hessian'
+
     def get_coeff_count(self):
         """
         Return the number of continuum model parameters
