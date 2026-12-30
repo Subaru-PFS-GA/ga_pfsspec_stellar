@@ -49,6 +49,8 @@ class TestTempFit(TempFitTestBase):
         spec = Spectrum()
         spec.wave = wave
         spec.flux = flux
+        if use_mask:
+            spec.mask = mask
 
         return spec
 
@@ -504,6 +506,104 @@ class TestTempFit(TempFitTestBase):
 
         self.enumerate_spectra_helper(tempfit, ground_truth, include_none=True)
     
+    def test_enumerate_spectra_include_masked(self):
+        # Completely masked and missing spectra, each at a different exposure
+        tempfit = self.get_tempfit()
+        specs = {
+            'b': [ self.get_dummy_spectrum('b'), self.get_dummy_spectrum('b', all_masked=True), None, self.get_dummy_spectrum('b') ],
+            'r': [ None, self.get_dummy_spectrum('r'), self.get_dummy_spectrum('r', all_masked=True), self.get_dummy_spectrum('r') ]
+        }
+
+        # Exposure 2 is bad in both arms so it has no model index when enumerated by exposure
+        ground_truth = {
+            # per_arm, per_exp
+            (True, True): [ 0, None, None, 1, None, 2, None, 3 ],
+            (True, False): [ 0, None, None, 0, None, 1, None, 1 ],
+            (False, True): [ 0, None, None, 2, None, 1, None, 2 ],
+            (False, False): [ 0, None, None, 0, None, 0, None, 0 ],
+        }
+
+        index = [ (arm, ei) for arm in specs for ei in range(4) ]
+
+        for preprocessed in [ False, True ]:
+            if preprocessed:
+                for arm, ei in index:
+                    if specs[arm][ei] is not None:
+                        specs[arm][ei].is_good = bool(np.any(specs[arm][ei].mask))
+
+            for (per_arm, per_exp), mi in ground_truth.items():
+                def enumerate_spectra(**kwargs):
+                    return [ (a, e, m, s) for a, e, m, s in tempfit.enumerate_spectra(specs, per_arm=per_arm, per_exp=per_exp, **kwargs) ]
+
+                # Placeholders for everything: as many outputs as inputs
+                res = enumerate_spectra(include_none=True, include_masked=True)
+                self.assertEqual(index, [ (a, e) for a, e, _, _ in res ])
+                self.assertEqual(mi, [ m for _, _, m, _ in res ])
+                for a, e, m, s in res:
+                    self.assertIs(s, specs[a][e] if m is not None else None)
+
+                # No placeholders
+                res = enumerate_spectra()
+                self.assertEqual([ i for i, m in zip(index, mi) if m is not None ], [ (a, e) for a, e, _, _ in res ])
+                self.assertEqual([ m for m in mi if m is not None ], [ m for _, _, m, _ in res ])
+
+    def test_is_good_spectrum(self):
+        tempfit = self.get_tempfit()
+
+        self.assertTrue(tempfit.is_good_spectrum(self.get_dummy_spectrum('b')))
+        self.assertTrue(tempfit.is_good_spectrum(self.get_dummy_spectrum('b', use_mask=False)))
+        self.assertFalse(tempfit.is_good_spectrum(self.get_dummy_spectrum('b', all_masked=True)))
+
+        # No valid flux
+        spec = self.get_dummy_spectrum('b')
+        spec.flux[:] = np.nan
+        self.assertFalse(tempfit.is_good_spectrum(spec))
+
+        # The mask bits are observed when the spectrum is not preprocessed
+        spec = self.get_dummy_spectrum('b')
+        spec.mask = np.full(spec.wave.shape, 2, dtype=int)
+        self.assertTrue(tempfit.is_good_spectrum(spec, mask_bits=1))
+        self.assertFalse(tempfit.is_good_spectrum(spec, mask_bits=2))
+        self.assertFalse(tempfit.is_good_spectrum(spec))
+        self.assertIsNone(spec.is_good)
+
+        # Everything is excluded
+        tempfit.wave_exclude = [ (2000, 7000) ]
+        self.assertFalse(tempfit.is_good_spectrum(self.get_dummy_spectrum('b')))
+        self.assertTrue(tempfit.is_good_spectrum(self.get_dummy_spectrum('r')))
+
+        # The value stored in the spectrum has precedence
+        for is_good in [ True, False ]:
+            for all_masked in [ True, False ]:
+                spec = self.get_dummy_spectrum('r', all_masked=all_masked)
+                spec.is_good = is_good
+                self.assertEqual(is_good, tempfit.is_good_spectrum(spec))
+
+    def test_preprocess_spectra_is_good(self):
+        tempfit = self.get_tempfit()
+        specs = {
+            'b': [ self.get_dummy_spectrum('b'), self.get_dummy_spectrum('b', all_masked=True), None ],
+            'r': [ self.get_dummy_spectrum('r'), self.get_dummy_spectrum('r'), self.get_dummy_spectrum('r') ]
+        }
+        specs['r'][1].flux[:] = np.nan
+
+        state = self.init_tempfit_state(tempfit, specs, None)
+        pp_spec = tempfit.preprocess_spectra(state, specs)
+
+        # Missing, masked and invalid spectra are all substituted with placeholders
+        self.assertEqual([ True, None, None ], [ s.is_good if s is not None else None for s in pp_spec['b'] ])
+        self.assertEqual([ True, None, True ], [ s.is_good if s is not None else None for s in pp_spec['r'] ])
+
+        # The original spectra are not modified
+        for arm in specs:
+            for spec in specs[arm]:
+                if spec is not None:
+                    self.assertIsNone(spec.is_good)
+
+        # The full mask is empty
+        spec = tempfit.process_spectrum(state, 'b', 1, specs['b'][1])
+        self.assertIs(False, spec.is_good)
+
     def test_get_param_packing_functions_rv(self):
         tempfit = self.get_tempfit()
 

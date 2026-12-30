@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from pfs.ga.pfsspec.core.sampling import Parameter, NormalDistribution, UniformDistribution
 from pfs.ga.pfsspec.core.obsmod.resampling import FluxConservingResampler
 from pfs.ga.pfsspec.stellar.tempfit import ModelGridTempFit, ModelGridTempFitState, ModelGridTempFitTrace
-from pfs.ga.pfsspec.stellar.tempfit import FluxCorr, EXTINCTION_MODELS
+from pfs.ga.pfsspec.stellar.tempfit import FluxCorr, EXTINCTION_MODELS, TempFitFlag
 from pfs.ga.pfsspec.stellar.fluxcorr import PolynomialFluxCorrection
 
 from .tempfittestbase import TempFitTestBase
@@ -482,6 +482,134 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
             pass
 
         self.save_fig(f)
+
+    def get_noiseless_state(self, params, rv=100.0, photometry=False, priors=False, **kwargs):
+        """
+        Initialize the fit with spectra that match the model with `params` and `rv` exactly.
+        """
+
+        tempfit = self.get_tempfit(flux_correction=True, **params)
+        tempfit.rv_step = None
+        tempfit.params_steps = None
+
+        if priors:
+            tempfit.rv_prior = lambda rv: -0.5 * (rv - 90) ** 2 / 2.0 ** 2
+            tempfit.params_priors = {
+                'T_eff': NormalDistribution(4000, 20),
+                'log_g': lambda log_g: -0.5 * (log_g - 2.0) ** 2 / 0.02 ** 2,
+                'a_M': UniformDistribution(-0.5, 0.5)
+            }
+
+        fluxes = None
+        if photometry:
+            tempfit.synthmag_filters = self.get_test_filters()
+            grid = tempfit.template_grids['b']
+            tempfit.synthmag_grids = { 'hsc': { band: grid for band in tempfit.synthmag_filters['hsc'] } }
+            fluxes = self.get_test_fluxes(tempfit.synthmag_filters, grid.interpolate_model(**params), 1e-22, error=0.002)
+
+        specs = { arm: [ self.get_observation(arm=arm, rv=rv, M_H=-1.5, T_eff=4000, log_g=2.5) for _ in range(2) ] for arm in [ 'b', 'mr' ] }
+        state = tempfit.init_state(specs, fluxes=fluxes,
+                                   rv_0=rv, rv_bounds=(rv - 100, rv + 100),
+                                   params_0=params, params_fixed={ 'C': 0.0 },
+                                   **kwargs)
+
+        # Substitute the flux with the model, multiplied by a function that the flux correction,
+        # which is the same for both arms, can fit exactly
+        templates, _ = tempfit.get_templates(state, specs, params)
+        pp_temp = tempfit.preprocess_templates(state, state.pp_spec, templates, rv)
+        for arm in state.pp_spec:
+            for spec, temp in zip(state.pp_spec[arm], pp_temp[arm]):
+                spec.flux = temp.flux * (1.1 + 0.1 * (spec.wave - 6500) / 2500)
+
+        state.rv_fit = rv
+        state.params_fit = params.copy()
+        state.params_err = { p: np.nan for p in params }
+
+        return tempfit, state
+
+    def test_calculate_F_jacobian(self):
+        # When the model matches the observations, the Hessian of log L is the same as the
+        # Fisher matrix calculated from the Jacobian. The parameters are not at the grid
+        # points where the derivatives are not continuous.
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+
+        for config in [ dict(), dict(photometry=True), dict(photometry=True, priors=True) ]:
+            tempfit, state = self.get_noiseless_state(params, **config)
+
+            for mode, step in [
+                ('params_rv', np.array([ 0.01, 5.0, 0.01, 0.01, 0.2 ])),
+                ('params', np.array([ 0.01, 5.0, 0.01, 0.01 ])),
+                ('rv', np.array([ 0.2 ]))
+            ]:
+                res = {}
+                for method in [ 'jacobian', 'hessian' ]:
+                    res[method] = tempfit.calculate_F(
+                        state, state.spectra, state.fluxes, state.rv_fit, state.params_fit,
+                        rv_bounds=state.rv_bounds, rv_prior=state.rv_prior, rv_fixed=False,
+                        params_priors=state.params_priors, params_fixed=state.params_fixed,
+                        step=step, mode=mode, method=method,
+                        pp_spec=state.pp_spec)
+
+                # Compare in units of the errors
+                (F_jac, C_jac), (F_hess, C_hess) = res['jacobian'], res['hessian']
+                self.assertEqual((step.size, step.size), F_jac.shape)
+                norm = np.sqrt(np.outer(np.diag(F_jac), np.diag(F_jac)))
+                npt.assert_allclose(F_jac / norm, F_hess / norm, atol=0.01)
+                npt.assert_allclose(np.sqrt(np.diag(C_jac)), np.sqrt(np.diag(C_hess)), rtol=0.02)
+
+                # The matrix from the Jacobian does not depend on the step size
+                _, C = tempfit.calculate_F(
+                    state, state.spectra, state.fluxes, state.rv_fit, state.params_fit,
+                    rv_bounds=state.rv_bounds, rv_prior=state.rv_prior, rv_fixed=False,
+                    params_priors=state.params_priors, params_fixed=state.params_fixed,
+                    step=0.1 * step, mode=mode, method='jacobian',
+                    pp_spec=state.pp_spec)
+                npt.assert_allclose(np.sqrt(np.diag(C)), np.sqrt(np.diag(C_jac)), rtol=0.02)
+
+    def test_calculate_cov_ml(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+
+        tempfit, state = self.get_noiseless_state(params)
+        res, state = tempfit.calculate_error_ml(state)
+        rv_err, params_err = state.rv_err, state.params_err.copy()
+        res, state = tempfit.calculate_cov_ml(state)
+
+        # Errors are updated from the covariance matrix
+        self.assertEqual(['M_H', 'T_eff', 'log_g', 'a_M', 'v_los'], res.cov_params)
+        self.assertEqual(0, res.flags & TempFitFlag.BADCOV)
+        npt.assert_array_equal(np.sqrt(np.diag(res.cov)), [ res.params_err[p] for p in res.cov_params[:-1] ] + [ res.rv_err ])
+        self.assertEqual(0.0, res.params_err['C'])
+
+        # Correlated errors are never smaller than the uncorrelated ones
+        self.assertGreater(res.params_err['log_g'], 1.05 * params_err['log_g'])
+
+        # Parameters at the edge are left out and their error is not updated
+        state.params_flags['a_M'] |= TempFitFlag.PARAMEDGE
+        state.params_err['a_M'] = np.nan
+        res, state = tempfit.calculate_cov_ml(state)
+        self.assertEqual(['M_H', 'T_eff', 'log_g', 'v_los'], res.cov_params)
+        self.assertEqual((4, 4), res.cov.shape)
+        self.assertTrue(np.isnan(res.params_err['a_M']))
+
+        # The covariance cannot be calculated, the errors are kept
+        params_err = state.params_err.copy()
+        tempfit.calculate_F = lambda *args, **kwargs: (np.zeros((4, 4)), None)
+        res, state = tempfit.calculate_cov_ml(state)
+        self.assertEqual(TempFitFlag.BADCOV, res.flags & TempFitFlag.BADCOV)
+        self.assertTrue(np.all(np.isnan(res.cov)))
+        npt.assert_equal(res.params_err, params_err)
+
+    def test_calculate_cov_ml_grid_edge(self):
+        # The model is not available on one side of the parameter
+        err = {}
+        for log_g in [ 0.0, 0.05 ]:
+            params = dict(M_H=-1.45, T_eff=4050, log_g=log_g, a_M=0.05, C=0.0)
+            tempfit, state = self.get_noiseless_state(params)
+            res, state = tempfit.calculate_cov_ml(state)
+            self.assertEqual(0, res.flags & TempFitFlag.BADCOV)
+            err[log_g] = np.sqrt(np.diag(res.cov))
+
+        npt.assert_allclose(err[0.0], err[0.05], rtol=0.1)
 
     def test_map_log_L(self):
         configs = [

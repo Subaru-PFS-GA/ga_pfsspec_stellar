@@ -12,7 +12,9 @@ from pfs.ga.pfsspec.core.sampling import MCMC
 from pfs.ga.pfsspec.core import Physics
 from pfs.ga.pfsspec.core.sampling import Parameter, Distribution
 from pfs.ga.pfsspec.core.util.timer import Timer
+
 from .tempfit import TempFit
+from .fluxcorr import FluxCorr
 from .tempfitflag import TempFitFlag
 from .modelgridtempfitstate import ModelGridTempFitState
 from .modelgridtempfitresults import ModelGridTempFitResults
@@ -727,6 +729,9 @@ class ModelGridTempFit(TempFit):
         RV only, or rv and the template parameters or rv, the template parameters
         and the flux correction coefficients. Alternatively, the covariance
         matrix will be determined using MCMC.
+
+        When `method` is 'jacobian', the matrix is calculated from the first derivatives
+        of the model instead of the second derivatives of log L, see `eval_F_jacobian`.
         """
 
         # Collect fixed and free template parameters
@@ -776,9 +781,120 @@ class ModelGridTempFit(TempFit):
                    level=logging.INFO):
 
             # TODO: count function evaluations to record in the trace
-            F, C = self.eval_F_dispatch(x_0, log_L, step, method, bounds)
+            if method == 'jacobian':
+                # Return the template parameters and the RV from the parameter vector
+                def get_params_rv(x):
+                    if mode == 'params_rv':
+                        params, rv = unpack_params(x)
+                    elif mode == 'params':
+                        params, rv = unpack_params(x), rv_0
+                    elif mode == 'rv':
+                        params, rv = params_0, unpack_params(x)
+                    else:
+                        raise NotImplementedError()
+                    return { **params, **params_fixed }, rv
+
+                # Priors in the order of the parameter vector
+                priors = []
+                if 'params' in mode:
+                    priors += [ params_priors.get(p) if params_priors is not None else None for p in params_free ]
+                if 'rv' in mode:
+                    priors += [ rv_prior ]
+
+                F, C = self.eval_F_jacobian(state, spectra, fluxes, x_0, get_params_rv, priors, step, pp_spec=pp_spec)
+            else:
+                F, C = self.eval_F_dispatch(x_0, log_L, step, method, bounds)
 
         return F, C
+
+    def eval_F_jacobian(self, state, spectra, fluxes, x_0, get_params_rv, priors, step, pp_spec=None):
+        """
+        Evaluate the Fisher matrix from the first derivatives of the model.
+
+        The Fisher matrix is J^T J, where J is the Jacobian of the model with the flux correction
+        projected out, see `eval_J`, plus the same from the broadband flux ratios, plus the priors.
+
+        As opposed to the numerical Hessian of log L, this only requires first derivatives, so it
+        is not sensitive to the rounding errors of log L. It neglects the terms with the second
+        derivatives of the model, hence it is always positive semi-definite.
+
+        Parameters
+        ----------
+        state : TempFitState
+            State of the fit
+        spectra : dict of list of Spectrum
+            Observed spectra for each arm and exposure
+        fluxes : dict of dict of tuple
+            Observed broadband flux and its error for each instrument and band
+        x_0 : ndarray
+            Parameter vector at the best fit
+        get_params_rv : callable
+            Function that returns the template parameters and the RV from the parameter vector
+        priors : list of Distribution or callable
+            Prior for each element of the parameter vector
+        step : ndarray
+            Step size for each element of the parameter vector
+        pp_spec : dict of list of Spectrum
+            Preprocessed spectra
+
+        Returns
+        -------
+        ndarray
+            Second derivatives of log L, i.e. the Fisher matrix with a negative sign, consistently
+            with `eval_F_hessian`
+        ndarray
+            Inverse of the Fisher matrix (covariance matrix), None if the matrix is singular
+        """
+
+        step = np.broadcast_to(step, x_0.shape).astype(float)
+
+        if pp_spec is None:
+            pp_spec = self.preprocess_spectra(state, spectra)
+
+        def get_pp_temp(x):
+            params, rv = get_params_rv(x)
+            templates, missing = self.get_templates(state, spectra, params)
+            if missing:
+                return None
+            else:
+                return self.preprocess_templates(state, pp_spec, templates, rv, params.get('ebv'))
+
+        J, _ = self.eval_J(state, pp_spec, get_pp_temp, x_0, step)
+
+        if np.any(np.isnan(J)):
+            logger.warning('The model is not available around the best fit parameters, cannot calculate its derivatives.')
+            F = np.full((x_0.size, x_0.size), np.nan)
+            return F, F.copy()
+
+        F = J.T @ J
+
+        # Broadband flux ratios
+        if self.synthmag_filters is not None and fluxes is not None:
+            def flux_ratios(x):
+                params, rv = get_params_rv(x)
+                ratios = self.eval_synth_flux_ratios(fluxes, params=params, ebv=params.get('ebv'))
+                return np.array([ synth_ratio / np.sqrt(var) for synth_ratio, _, var in ratios ])
+
+            ratio_count = flux_ratios(x_0).size
+            if ratio_count > 0:
+                def flux_ratios_or_nan(x):
+                    # Bands are left out when the model is not available
+                    ratios = flux_ratios(x)
+                    return ratios if ratios.size == ratio_count else np.full(ratio_count, np.nan)
+
+                J = self._eval_derivatives(flux_ratios_or_nan, x_0, step)
+                F += J.T @ J
+
+        # Priors
+        F -= np.diag([ self.eval_prior_dd(prior, x, h) for prior, x, h in zip(priors, x_0, step) ])
+
+        try:
+            C = np.linalg.inv(F)
+        except LinAlgError:
+            logger.warning("Fisher matrix is singular and cannot be inverted.")
+            C = None
+
+        return -F, C
     
     def calculate_F_full(self, state, spectra, fluxes,
                     rv_0, params_0,
@@ -2062,6 +2178,11 @@ class ModelGridTempFit(TempFit):
         """
         Given the best fit parameters, calculate the covariance matrix of the RV and
         template parameters using the Fisher matrix.
+
+        The errors of the parameters included in the covariance matrix are updated from the
+        diagonal, so they account for the correlations between the parameters. If the covariance
+        matrix cannot be calculated, the errors are left unchanged, i.e. they are the uncorrelated
+        errors from `calculate_error_ml`, and the flag BADCOV is set.
         """
         
         # Calculate the correlated errors from the Fisher matrix
@@ -2074,19 +2195,32 @@ class ModelGridTempFit(TempFit):
         
         logger.info(f"Calculating the covariance matrix for parameters {state.cov_params} with mode `{mode}`.")
 
+        if isinstance(self.correction_model, FluxCorr):
+            # The model is linear in the flux correction coefficients. The step size is a fraction of
+            # the scale, i.e. the expected error, of each parameter.
+            method = 'jacobian'
+            step = [ state.params_scale[p] for p in params_free ]
+            if mode == 'params_rv':
+                step.append(state.rv_scale)
+            step = 0.1 * np.array(step)
+        else:
+            method = 'hessian'
+            step = 1e-3
+
         state.F, state.cov = self.calculate_F(
             state,
             state.spectra, state.fluxes,
             rv_0=rv_0, rv_bounds=state.rv_bounds, rv_prior=state.rv_prior, rv_fixed=rv_fixed,
             params_0=params_0, params_fixed=params_fixed,
             params_bounds=state.params_bounds, params_priors=state.params_priors,
-            step=1e-3,
-            mode=mode, method='hessian',
+            step=step,
+            mode=mode, method=method,
             pp_spec=state.pp_spec)
 
         # Check if the covariance matrix is positive definite
         if state.cov is None or np.any(np.isnan(state.cov)):
             state.cov = np.full_like(state.F, np.nan)
+            state.flags |= TempFitFlag.BADCOV
             logger.warning(f"Could not calculate the covariance of the parameters {state.cov_params}, possibly singular Hessian.")
         else:
             with np.errstate(all='raise'):
@@ -2095,7 +2229,19 @@ class ModelGridTempFit(TempFit):
                 except LinAlgError as ex:
                     # Matrix is not positive definite
                     state.cov = np.full_like(state.F, np.nan)
+                    state.flags |= TempFitFlag.BADCOV
                     logger.warning(f"Covariance matrix for parameters {state.cov_params} is not positive definite.")
+
+        # Update the errors from the covariance matrix
+        if not np.any(np.isnan(state.cov)):
+            for p, err in zip(state.cov_params, np.sqrt(np.diag(state.cov))):
+                if p == 'v_los':
+                    state.rv_err = err
+                else:
+                    state.params_err[p] = err
+
+            logger.info("Errors from the covariance matrix are " +
+                        ", ".join([ f"{p}={err:.4g}" for p, err in zip(state.cov_params, np.sqrt(np.diag(state.cov))) ]))
 
         return ModelGridTempFitResults.from_state(state), state
 

@@ -504,6 +504,145 @@ class TestTempFitFluxCorr(TempFitTestBase):
 
         self.save_fig(f)
 
+    def test_eval_M(self):
+        tempfit, state, rv_real, specs, temps, psfs, phi_shape, chi_shape, params_0 = \
+            self.get_initialized_tempfit(
+                flux_correction=True,
+                normalize=True,
+                convolve_template=True,
+                multiple_arms=True,
+                multiple_exp=True,
+                use_priors=False)
+
+        model = tempfit.correction_model
+
+        # Different number of pixels in each exposure
+        for i, spec in enumerate([ specs['b'][0], specs['b'][1], specs['mr'][0], specs['mr'][1] ]):
+            spec.mask = np.full(spec.wave.shape, True)
+            spec.mask[:100 * (i + 1)] = False
+            spec.mask[2000:2100] = False
+
+        def init(specs, template_weight=False, **kwargs):
+            for k, v in kwargs.items():
+                setattr(tempfit if hasattr(tempfit, k) else model, k, v)
+
+            tempfit.reset()
+            tempfit.init_correction_models(specs, rv_bounds=(-500, 500), force=True)
+
+            pp_spec = tempfit.preprocess_spectra(state, specs)
+            pp_temp = tempfit.preprocess_templates(state, specs, temps, rv_real)
+
+            if template_weight:
+                for arm in pp_temp:
+                    for temp in pp_temp[arm]:
+                        if temp is not None:
+                            temp.weight = np.linspace(1.0, 2.0, temp.wave.size)
+
+            return pp_spec, pp_temp
+
+        def concatenate(func, pp_spec, fit_mask):
+            # Concatenate the fitted pixels of the exposures in the order of the rows of M
+            return np.concatenate([
+                func(arm, ei, pp_spec[arm][ei])[fit_mask[arm][ei]]
+                for arm in pp_spec for ei in range(len(pp_spec[arm]))
+                if fit_mask[arm][ei] is not None ])
+
+        def get_weight(pp_spec, pp_temp, fit_mask):
+            # Square root of the weight of each pixel
+            def func(arm, ei, spec):
+                w = 1.0 / spec.sigma2 if spec.sigma2 is not None else np.ones(spec.wave.shape)
+                temp = pp_temp[arm][ei]
+                if tempfit.use_weight and temp.weight is not None:
+                    w = w * temp.weight / np.mean(temp.weight[temp.mask])
+                return np.sqrt(w)
+
+            return concatenate(func, pp_spec, fit_mask)
+
+        def check(pp_spec, pp_temp, fit_mask=None):
+            M = model.eval_M(pp_spec, pp_temp, fit_mask=fit_mask)
+            phi, chi, ndf = model.eval_phi_chi(pp_spec, pp_temp, fit_mask=fit_mask)
+
+            if fit_mask is None:
+                fit_mask = model.get_fit_mask(state, pp_spec, pp_temp)
+
+            _, _, coeff_count = model.get_param_counts(pp_spec)
+            pixel_count = sum(np.sum(m) for arm in fit_mask for m in fit_mask[arm] if m is not None)
+            self.assertEqual((pixel_count, coeff_count), M.shape)
+            self.assertTrue(np.all(np.isfinite(M)))
+
+            # phi = M^T d and chi = M^T M, where d is the flux in units of the error
+            w = get_weight(pp_spec, pp_temp, fit_mask)
+            d = w * concatenate(lambda arm, ei, spec: spec.flux, pp_spec, fit_mask)
+            chi = np.reshape(chi, (coeff_count, coeff_count))
+            norm = np.sqrt(np.diag(chi))
+            npt.assert_allclose(M.T @ M / np.outer(norm, norm), chi / np.outer(norm, norm), atol=1e-10)
+            npt.assert_allclose(M.T @ d / norm / np.linalg.norm(d), np.ravel(phi) / norm / np.linalg.norm(d), atol=1e-10)
+
+            # M a is the template multiplied by the flux correction, in units of the error
+            a = np.random.default_rng(42).normal(1.0, 0.1, size=coeff_count)
+            if not model.use_flux_corr:
+                a = a[0]
+            corr, _ = model.eval_correction(state, pp_spec, pp_temp, a=a)
+            m = w * concatenate(lambda arm, ei, spec: corr[arm][ei] * pp_temp[arm][ei].flux, pp_spec, fit_mask)
+            npt.assert_allclose(M @ np.atleast_1d(a), m, rtol=1e-10, atol=1e-10 * np.max(np.abs(m)))
+
+            # The least squares solution has the same likelihood as the optimum from phi and chi
+            a = np.linalg.lstsq(M, d, rcond=None)[0]
+            log_L = 0.5 * (np.sum(d ** 2) - np.sum((d - M @ a) ** 2))
+            npt.assert_allclose(log_L, 0.5 * model.eval_nu2(np.squeeze(phi)[()], np.squeeze(chi)[()]), rtol=1e-8)
+
+            return M
+
+        # Test different types of freedom
+        for per_arm, per_exp in [ (False, False), (False, True), (True, False), (True, True) ]:
+            pp_spec, pp_temp = init(specs,
+                                    amplitude_per_arm=per_arm, amplitude_per_exp=per_exp,
+                                    flux_corr_per_arm=per_arm, flux_corr_per_exp=per_exp)
+            M = check(pp_spec, pp_temp)
+
+            # Each pixel only depends on the coefficients of its own model: the amplitude and
+            # a polynomial of degree 5
+            model_count = (2 if per_arm else 1) * (2 if per_exp else 1)
+            self.assertEqual(6 * model_count, M.shape[1])
+            self.assertLessEqual(np.max(np.sum(M != 0, axis=1)), 6)
+
+        # Amplitude only
+        M = check(*init(specs, amplitude_per_arm=False, amplitude_per_exp=False, use_flux_corr=False))
+        self.assertEqual(1, M.shape[1])
+
+        # When the mask is not provided, it is the same as from `get_fit_mask`
+        pp_spec, pp_temp = init(specs,
+                                amplitude_per_arm=True, amplitude_per_exp=False,
+                                use_flux_corr=True, flux_corr_per_arm=True, flux_corr_per_exp=False)
+        M = check(pp_spec, pp_temp)
+        fit_mask = model.get_fit_mask(state, pp_spec, pp_temp)
+        npt.assert_array_equal(M, model.eval_M(pp_spec, pp_temp, fit_mask=fit_mask))
+
+        # The mask that is provided determines the rows, regardless of the mask of the templates
+        for arm in pp_temp:
+            for temp in pp_temp[arm]:
+                temp.mask = temp.mask.copy()
+                temp.mask[-50:] = False
+        npt.assert_array_equal(M, model.eval_M(pp_spec, pp_temp, fit_mask=fit_mask))
+        self.assertLess(check(pp_spec, pp_temp).shape[0], M.shape[0])
+
+        fit_mask['b'][0][2100:2200] = False
+        self.assertEqual(M.shape[0] - 100, check(pp_spec, pp_temp, fit_mask=fit_mask).shape[0])
+
+        # Weight from the template and no flux error
+        check(*init(specs, template_weight=True, use_weight=True))
+        check(*init(specs, template_weight=True, use_weight=False))
+        check(*init(specs, use_error=False))
+        tempfit.use_error = True
+
+        # Missing and completely masked exposures have no rows
+        pp_spec, pp_temp = init(specs)
+        fit_mask = model.get_fit_mask(state, pp_spec, pp_temp)
+        pixel_count = np.sum(fit_mask['b'][1]) + np.sum(fit_mask['mr'][0])
+        specs['b'][0] = None
+        specs['mr'][1].mask[:] = False
+        self.assertEqual(pixel_count, check(*init(specs)).shape[0])
+
     def test_calculate_log_L(self):
         configs = [
             dict(flux_correction=False, use_priors=False, normalize=True, convolve_template=True, multiple_arms=True, multiple_exp=True),

@@ -423,6 +423,9 @@ class TempFit():
         per exposure. This generator function is used to iterate over all
         amplitudes or coefficients in the correction models.
 
+        When both `include_none` and `include_masked` are True, there are exactly as many outputs
+        as inputs, so that the exposures of the different arms stay aligned.
+
         Parameters
         ----------
         spectra : dict of Spectrum or dict of list of Spectrum
@@ -432,11 +435,14 @@ class TempFit():
         per_exp : bool
             Whether to enumerate correction models per exposure
         include_none : bool
-            Include None values in the enumeration
+            Return a placeholder for the spectra that are None in the input, e.g. for exposures
+            that are missing in one of the arms. The model index and the spectrum are both None.
         include_masked : bool
-            Include spectra that are completely masked in the enumeration
+            Return a placeholder for the spectra that are completely masked. The model index and
+            the spectrum are both None.
         mask_bits : int
-            Mask bits to observe when converting spectrum flags to a boolean mask (None means any)
+            Mask bits to observe when converting spectrum flags to a boolean mask. Only used when
+            `is_good` of the spectrum is not set, see `is_good_spectrum`.
 
         Returns
         -------
@@ -445,48 +451,10 @@ class TempFit():
         ei : int
             Exposure index
         mi : int
-            Model index
+            Model index, None for placeholders
         spec : Spectrum
-            Spectrum object
+            Spectrum object, None for placeholders
         """
-
-        def is_good(spec):
-            if spec is None:
-                raise ValueError("Spectrum is None")
-            elif spec.mask is None:
-                # No mask, assume the spectrum is good
-                return True
-            else:
-                # Only include spectra with some valid data
-
-                # TODO: right now the mask is calculated every time the spectra are enumerated
-                #       this could be cached, given that the mask_bits are the same
-
-                mask = spec.mask_as_bool(bits=mask_bits)
-                mask &= self.get_wave_mask(spec.wave, self.wave_include, self.wave_exclude)
-                return mask.sum() > 0
-            
-        # Find those exposures where all spectra are bad in all arms
-        # and exclude them from the model enumeration
-        exp_exl = set()
-        exp_count = np.max([ len(spectra[arm]) if isinstance(spectra[arm], list) else 1 for arm in spectra ])
-        for ei in range(exp_count):
-            found = False
-            for arm in spectra:
-                if isinstance(spectra[arm], list):
-                    if ei < len(spectra[arm]):
-                        spec = spectra[arm][ei]
-                    else:
-                        spec = None
-                else:
-                    spec = spectra[arm]
-
-                if spec is not None and is_good(spec):
-                    found = True
-                    break
-
-            if not found:
-                exp_exl.add(ei)
 
         if per_arm:
             if per_exp:
@@ -496,7 +464,7 @@ class TempFit():
                     for ei, spec in enumerate(spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]]):
                         if spec is None and include_none:
                             yield arm, ei, None, None
-                        elif spec is not None and is_good(spec):
+                        elif spec is not None and self.is_good_spectrum(spec, mask_bits=mask_bits):
                             yield arm, ei, mi, spec
                             mi += 1
                         elif include_masked:
@@ -512,7 +480,7 @@ class TempFit():
                     for ei, spec in enumerate(spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]]):
                         if spec is None and include_none:
                             yield arm, ei, None, None
-                        elif spec is not None and is_good(spec):
+                        elif spec is not None and self.is_good_spectrum(spec, mask_bits=mask_bits):
                             found = True
                             yield arm, ei, mi, spec
                         elif include_masked:
@@ -524,6 +492,28 @@ class TempFit():
                         mi += 1
         else:
             if per_exp:
+                # Find those exposures where all spectra are bad in all arms
+                # and exclude them from the model enumeration
+                exp_exl = set()
+                exp_count = np.max([ len(spectra[arm]) if isinstance(spectra[arm], list) else 1 for arm in spectra ])
+                for ei in range(exp_count):
+                    found = False
+                    for arm in spectra:
+                        if isinstance(spectra[arm], list):
+                            if ei < len(spectra[arm]):
+                                spec = spectra[arm][ei]
+                            else:
+                                spec = None
+                        else:
+                            spec = spectra[arm]
+
+                        if spec is not None and self.is_good_spectrum(spec, mask_bits=mask_bits):
+                            found = True
+                            break
+
+                    if not found:
+                        exp_exl.add(ei)
+                        
                 # Increase index for each exposure but not for arms
                 # The trick here is to skip the exposures which are None in every arm
                 # because it would cause a singular matrix in linear flux correction models
@@ -540,7 +530,7 @@ class TempFit():
 
                         if spec is None and include_none:
                             yield arm, ei, None, None
-                        elif spec is not None and is_good(spec):
+                        elif spec is not None and self.is_good_spectrum(spec, mask_bits=mask_bits):
                             yield arm, ei, mi, spec
                         elif include_masked:
                             yield arm, ei, None, None
@@ -558,7 +548,7 @@ class TempFit():
                     for ei, spec in enumerate(spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]]):
                         if spec is None and include_none:
                             yield arm, ei, None, None
-                        elif spec is not None and is_good(spec):
+                        elif spec is not None and self.is_good_spectrum(spec, mask_bits=mask_bits):
                             yield arm, ei, mi, spec
                         elif include_masked:
                             yield arm, ei, None, None
@@ -974,6 +964,7 @@ class TempFit():
 
         # Determine the binary mask used for template fitting
         spec.mask = self.get_full_mask(spec)
+        spec.is_good = bool(np.any(spec.mask))
 
         # Take flux error and calculate its squared
         # Optionally apply error softening
@@ -1398,6 +1389,31 @@ class TempFit():
 
         return mask
 
+    def is_good_spectrum(self, spec, mask_bits=None):
+        """
+        Return True if the spectrum has any pixels that can be included in the fit.
+
+        The decision is made when the spectrum is preprocessed and stored in `spec.is_good`.
+        If it is not available, it is based on the full mask.
+
+        Parameters
+        ----------
+        spec : Spectrum
+            Spectrum, either preprocessed or not
+        mask_bits : int
+            Flag bits to consider as masked pixels. Not used when `spec.is_good` is set.
+
+        Returns
+        -------
+        bool
+            True if the spectrum has at least one good pixel.
+        """
+
+        if spec.is_good is not None:
+            return spec.is_good
+        else:
+            return bool(np.any(self.get_full_mask(spec, mask_bits=mask_bits)))
+
     def append_mask(self, spec, mask, mask_bits=1):
         """
         Append mask bits to the spectrum mask
@@ -1412,6 +1428,8 @@ class TempFit():
             # mask is True where the continuum is valid so set the bit
             # where where the mask is false
             spec.mask = np.where(mask, spec.mask, spec.mask | mask_bits)
+
+        spec.is_good = None
     
     def eval_prior(self, prior, x):
         """
@@ -1439,6 +1457,34 @@ class TempFit():
         else:
             raise NotImplementedError()
         
+    def eval_prior_dd(self, prior, x, step):
+        """
+        Evaluate the second derivative of the log of the prior.
+
+        Parameters
+        ----------
+        prior : Distribution or callable
+            Prior distribution or function that returns the log of the probability.
+        x : float
+            Value to evaluate the derivative at
+        step : float
+            Step size for numerical differentiation, only used when the prior is a callable
+
+        Returns
+        -------
+        float
+            Second derivative of the log of the prior probability density at x
+        """
+
+        if prior is None:
+            return 0.0
+        elif isinstance(prior, Distribution):
+            return prior.dd_log_pdf(x).item()
+        elif isinstance(prior, Callable):
+            return nd.Derivative(prior, n=2, step=step)(x).item()
+        else:
+            raise NotImplementedError()
+
     def sample_prior(self, prior, size=1, bounds=None):
         """
         Draw random number based on a prior distribution.
@@ -1979,6 +2025,95 @@ class TempFit():
 
         return dd_log_L_0, inv
         
+    def _eval_derivatives(self, f, x_0, step):
+        """
+        Evaluate the first derivatives of a vector function numerically.
+
+        When the function is not available on one side of `x_0`, because the best fit is next to
+        the edge of the grid, the central difference is nan. In this case, use the difference
+        on the other side.
+
+        Parameters
+        ----------
+        f : callable
+            Function that returns a vector. All elements are nan where it is not available.
+        x_0 : ndarray
+            Parameter vector where the derivatives are evaluated
+        step : ndarray
+            Step size for each element of the parameter vector
+
+        Returns
+        -------
+        ndarray
+            Derivatives in the shape of (values, parameters). Columns are nan for the parameters
+            where the function is not available on either side.
+        """
+
+        d_f = nd.Jacobian(f, step=step, method='central', order=2)(x_0).reshape(-1, x_0.size)
+        for method in [ 'forward', 'backward' ]:
+            missing = np.any(np.isnan(d_f), axis=0)
+            if np.any(missing):
+                d_f_side = nd.Jacobian(f, step=step, method=method, order=1)(x_0).reshape(-1, x_0.size)
+                d_f[:, missing] = d_f_side[:, missing]
+
+        return d_f
+
+    def eval_J(self, state, pp_spec, get_pp_temp, x_0, step):
+        """
+        Evaluate the Jacobian of the model with the flux correction projected out.
+
+        The model is linear in the coefficients of the flux correction: m(x) = M(x) a, where M is
+        the design matrix, in units of the flux error. The derivatives of the model are calculated
+        at fixed coefficients, then the part that can be absorbed by the flux correction is removed
+        by projecting it out. This is equivalent to marginalizing over the coefficients.
+
+        This requires a correction model with a design matrix, i.e. `FluxCorr`.
+
+        Parameters
+        ----------
+        state : TempFitState
+            State of the fit
+        pp_spec : dict of list of Spectrum
+            Preprocessed spectra for each arm and exposure
+        get_pp_temp : callable
+            Function that returns the preprocessed templates from the parameter vector, or None
+            if the templates are not available
+        x_0 : ndarray
+            Parameter vector at the best fit
+        step : ndarray
+            Step size for each element of the parameter vector
+
+        Returns
+        -------
+        ndarray
+            Jacobian in the shape of (pixels, parameters), in units of the flux error. Only the pixels
+            included in the fit are returned, concatenated for all arms and exposures. It contains
+            nans if the model is not available around the best fit.
+        dict of list of ndarray
+            Mask of the pixels included in the fit, for each arm and exposure
+        """
+
+        # Best fit coefficients of the flux correction. The mask is kept fixed.
+        pp_temp = get_pp_temp(x_0)
+        fit_mask = self.correction_model.get_fit_mask(state, pp_spec, pp_temp)
+        M_0 = self.correction_model.eval_M(pp_spec, pp_temp, fit_mask)
+        a_0 = np.atleast_1d(self.correction_model.calculate_coeffs(state, pp_spec, pp_temp))
+
+        def model(x):
+            pp_temp = get_pp_temp(x)
+            if pp_temp is None:
+                return np.full(M_0.shape[0], np.nan)
+            else:
+                return self.correction_model.eval_M(pp_spec, pp_temp, fit_mask) @ a_0
+
+        J = self._eval_derivatives(model, x_0, step)
+
+        # Project out the flux correction
+        if not np.any(np.isnan(J)):
+            J -= M_0 @ np.linalg.lstsq(M_0, J, rcond=None)[0]
+
+        return J, fit_mask
+
     def eval_F_sampling(self, x_0, log_L_func, step, bounds, inverse=True):
         """
         Sample a bunch of RVs around the optimum and fit a parabola
@@ -2287,6 +2422,26 @@ class TempFit():
 
         log_L = 0.0
 
+        for synth_ratio, obs_ratio, obs_ratio_var in self.eval_synth_flux_ratios(fluxes, templates=templates, params=params, ebv=ebv):
+            log_L += -0.5 * (obs_ratio - synth_ratio) ** 2 / obs_ratio_var
+
+        assert np.isfinite(log_L), "log_L is not finite in eval_synth_flux_log_L"
+
+        return log_L
+
+    def eval_synth_flux_ratios(self, fluxes, templates=None, params=None, ebv=None):
+        """
+        Calculate the ratios of the fluxes in adjacent bands of the same instrument.
+        See `eval_synth_fluxes` for the parameters.
+
+        Returns
+        -------
+        list of tuple
+            Synthetic flux ratio, observed flux ratio and the variance of the observed flux
+            ratio for each pair of adjacent bands.
+        """
+
+        ratios = []
         for bands in self.eval_synth_fluxes(fluxes, templates=templates, params=params, ebv=ebv).values():
             # Calculate the flux ratios and errors, assume no covariance
             # TODO: do we want to use covariances here? We don't have them at the moment
@@ -2294,16 +2449,13 @@ class TempFit():
             for (synth_flux1, obs_flux1, obs_flux_err1), (synth_flux2, obs_flux2, obs_flux_err2) in zip(values[:-1], values[1:]):
                 synth_ratio = synth_flux1 / synth_flux2
                 obs_ratio = obs_flux1 / obs_flux2
-                obs_ratio_err = obs_ratio ** 2 * \
+                obs_ratio_var = obs_ratio ** 2 * \
                                 ((obs_flux_err1 / obs_flux1) ** 2 + \
                                  (obs_flux_err2 / obs_flux2) ** 2)
 
-                # Calculate the contribution to log L
-                log_L += -0.5 * (obs_ratio - synth_ratio) ** 2 / obs_ratio_err
+                ratios.append((synth_ratio, obs_ratio, obs_ratio_var))
 
-        assert np.isfinite(log_L), "log_L is not finite in eval_synth_flux_log_L"
-
-        return log_L
+        return ratios
 
     def calculate_flux_scale(self, fluxes, templates=None, params=None, ebv=None):
         """
