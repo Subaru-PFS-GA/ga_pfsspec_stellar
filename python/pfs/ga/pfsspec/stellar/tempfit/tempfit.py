@@ -835,6 +835,11 @@ class TempFit():
 
         rv_0 = rv_0 if rv_0 is not None else (state.rv_0 if state.rv_0 is not None else 0.0)
 
+        if self.amplitude_per_exp:
+            spec_norm_exp = self.get_normalization_per_exp(state, spectra)
+        else:
+            spec_norm_exp = None
+
         s = []
         t = []
 
@@ -844,6 +849,10 @@ class TempFit():
                                                         include_masked=False,
                                                         mask_bits=self.mask_bits):
             
+            # Skip the exposures that are left out of the fit
+            if spec_norm_exp is not None and spec_norm_exp[arm][ei] is None:
+                continue
+
             spec = self.process_spectrum(state, arm, ei, spec)
             s.append(spec.flux[spec.mask & (spec.flux > 0)])
             
@@ -858,14 +867,9 @@ class TempFit():
         spec_flux = np.concatenate(s)
         temp_flux = np.concatenate(t)
 
-        if self.amplitude_per_exp:
-            spec_norm_exp = self.get_normalization_per_exp(spectra)
-        else:
-            spec_norm_exp = None
-
         return np.median(spec_flux), np.median(temp_flux), spec_norm_exp
 
-    def get_normalization_per_exp(self, spectra):
+    def get_normalization_per_exp(self, state, spectra):
         """
         Calculate the relative flux scale of each exposure from the median flux.
 
@@ -874,8 +878,14 @@ class TempFit():
         not affected. Pixels with negative flux are included, otherwise the flux of the noisy
         exposures would be overestimated.
 
+        Exposures with a negative median flux have no signal, only the residuals of the sky
+        subtraction, so they are left out of the fit. When there is no signal in any of the
+        exposures, all of them are kept with a scale of one and the NOSIGNAL flag is set.
+
         Parameters
         ----------
+        state : TempFitState
+            State of the fit, only the flags are updated
         spectra : dict of Spectrum or dict of list of Spectrum
             Observed spectra
 
@@ -883,7 +893,7 @@ class TempFit():
         -------
         dict of list of float
             Relative flux scale of each exposure, for each arm. None for missing or fully
-            masked exposures.
+            masked exposures and for those that are left out of the fit.
         """
 
         spec_norm_exp = { arm: [ None ] * (len(spectra[arm]) if isinstance(spectra[arm], list) else 1)
@@ -905,21 +915,27 @@ class TempFit():
             index.setdefault((group, mi), []).append((arm, ei))
 
         for group in flux:
-            if len(flux[group]) == 1:
-                # There is nothing to compare a single exposure to
-                norm = { mi: 1.0 for mi in flux[group] }
+            norm = {}
+            for mi in flux[group]:
+                f = np.concatenate(flux[group][mi])
+                norm[mi] = float(np.median(f)) if f.size > 0 else np.nan
+
+            good = [ mi for mi in norm if norm[mi] > 0 ]
+
+            if len(good) == 0:
+                logger.warning(f'None of the exposures with (arm, index) {[ i for mi in norm for i in index[(group, mi)] ]} '
+                               f'has a positive median flux: {list(norm.values())}. The fit is not reliable.')
+
+                state.flags |= TempFitFlag.NOSIGNAL
+                norm = { mi: 1.0 for mi in norm }
             else:
-                norm = {}
-                for mi in flux[group]:
-                    f = np.concatenate(flux[group][mi])
-                    norm[mi] = float(np.median(f)) if f.size > 0 else np.nan
+                for mi in norm:
+                    if mi not in good:
+                        logger.warning(f'The exposure with (arm, index) {index[(group, mi)]} is left out of the fit '
+                                       f'because its median flux is {norm[mi]}.')
 
-                    if not norm[mi] > 0:
-                        raise ValueError(f'Cannot determine the flux scale of the exposure with (arm, index) '
-                                         f'{index[(group, mi)]}: the median flux of {f.size} valid pixels is {norm[mi]}.')
-
-                mean = float(np.mean(list(norm.values())))
-                norm = { mi: norm[mi] / mean for mi in norm }
+                mean = float(np.mean([ norm[mi] for mi in good ]))
+                norm = { mi: norm[mi] / mean if mi in good else None for mi in norm }
 
             for mi in norm:
                 for arm, ei in index[(group, mi)]:
@@ -993,7 +1009,8 @@ class TempFit():
         Returns
         -------
         dict of list of Spectrum
-            Preprocessed spectra
+            Preprocessed spectra. None for missing or fully masked exposures and for those that
+            are left out of the fit because they have no flux scale.
         """
 
         # Preprocess the observed spectra, mask, weight etc.
@@ -1006,7 +1023,7 @@ class TempFit():
                                                         include_masked=True,
                                                         mask_bits=self.mask_bits):
             
-            if spec is not None:
+            if spec is not None and (state.spec_norm_exp is None or state.spec_norm_exp[arm][ei] is not None):
                 pp_spec[arm].append(self.process_spectrum(state, arm, ei, spec))
             else:
                 pp_spec[arm].append(None)
@@ -2558,7 +2575,7 @@ class TempFit():
 
         if pp_spec is None:
             pp_spec = self.preprocess_spectra(state, spectra)
-        pp_temp = self.preprocess_templates(state, spectra, templates, rv, ebv)
+        pp_temp = self.preprocess_templates(state, pp_spec, templates, rv, ebv)
         a = self.correction_model.calculate_coeffs(state, pp_spec, pp_temp)
         
         return a, pp_spec, pp_temp
@@ -2625,6 +2642,10 @@ class TempFit():
             state.rv_scale = self.RV_SCALE_DEFAULT
             state.rv_bias = self.RV_BIAS_DEFAULT
 
+        # Set default values of the flags
+        state.flags = TempFitFlag.OK
+        state.rv_flags = TempFitFlag.OK
+
         # Initialize flux correction or continuum models for each arm and exposure
         self.init_correction_models(spectra, rv_bounds=rv_bounds)
 
@@ -2670,10 +2691,6 @@ class TempFit():
             pp_spec=state.pp_spec)
         
         self.__pack_everything(state)
-
-        # Set default values of the flags
-        state.flags = TempFitFlag.OK
-        state.rv_flags = TempFitFlag.OK
 
         return state
 
@@ -3283,7 +3300,7 @@ class TempFit():
         """
 
         pp_specs = self.preprocess_spectra(state, spectra)
-        pp_temps = self.preprocess_templates(state, spectra, templates, rv, ebv)
+        pp_temps = self.preprocess_templates(state, pp_specs, templates, rv, ebv)
         
         corrections, correction_masks = self.correction_model.eval_correction(state, pp_specs, pp_temps, a=a)
 
@@ -3428,9 +3445,10 @@ class TempFit():
 
         # Append the best fit template to the original spectra. If the correction is not applied,
         # the template is just scaled to the observed flux but won't match the observed flux.
+        # There is no model for the exposures that were left out of the fit.
         for arm in spectra:
             for ei, spec in enumerate(spectra[arm] if isinstance(spectra[arm], list) else [spectra[arm]]):
-                if spec is not None:
+                if spec is not None and state.pp_temp[arm][ei] is not None:
                     spec.flux_model = state.pp_temp[arm][ei].flux
                     spec.cont = state.pp_temp[arm][ei].cont
 

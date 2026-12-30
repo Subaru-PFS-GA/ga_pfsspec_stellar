@@ -1173,6 +1173,11 @@ class ModelGridTempFit(TempFit):
 
         state.params_bounds = params_bounds
 
+        # Set default values of the flags
+        state.flags = TempFitFlag.OK
+        state.rv_flags = TempFitFlag.OK
+        state.params_flags = { p: TempFitFlag.OK for p in state.params_0 }
+
         # Calculate the pre-normalization constants. This is only here to make sure that the
         # matrix elements during calculations stay around unity
         # TODO: this has side effect, should add spec_norm and temp_norm to the state instead?
@@ -1229,11 +1234,6 @@ class ModelGridTempFit(TempFit):
             pp_spec=state.pp_spec)
 
         self.__pack_everything(state)
-
-        # Set default values of the flags
-        state.flags = TempFitFlag.OK
-        state.rv_flags = TempFitFlag.OK
-        state.params_flags = { p: TempFitFlag.OK for p in state.params_0 }
 
         return state
 

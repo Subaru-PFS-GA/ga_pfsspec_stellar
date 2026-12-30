@@ -23,3 +23,4 @@ class TempFitFlag(IntFlag):
     NOCOLOR = 1 << 12               # No broadband color available to constrain the fit
     NOPHOTOMETRY = 1 << 13          # No broadband photometry available at all
     NOFLUXSCALE = 1 << 14           # Absolute flux scale could not be determined, the flux is not calibrated to photometry
+    NOSIGNAL = 1 << 15              # The median flux of all exposures is negative, in at least one of the arms

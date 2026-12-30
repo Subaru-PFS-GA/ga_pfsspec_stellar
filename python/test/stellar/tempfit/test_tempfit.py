@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 
 from pfs.ga.pfsspec.core import Spectrum
 from pfs.ga.pfsspec.core.obsmod.resampling import FluxConservingResampler
-from pfs.ga.pfsspec.stellar.tempfit import TempFit, TempFitState, TempFitTrace
+from pfs.ga.pfsspec.stellar.tempfit import TempFit, TempFitFlag, TempFitState, TempFitTrace
 
 from .tempfittestbase import TempFitTestBase
 
@@ -753,14 +753,16 @@ class TestTempFit(TempFitTestBase):
         tempfit = self.get_tempfit()
         tempfit.amplitude_per_arm = True
         tempfit.amplitude_per_exp = True
+        state = TempFitState(None, None)
+        state.flags = TempFitFlag.OK
 
         # Each arm is normalized independently, the mean is one and missing exposures are skipped
         specs = { 'b': [ get_spectrum(1.0), None, get_spectrum(3.0) ], 'r': [ None, get_spectrum(5.0), None ] }
-        norm = tempfit.get_normalization_per_exp(specs)
+        norm = tempfit.get_normalization_per_exp(state, specs)
         self.assertEqual({ 'b': [ 0.5, None, 1.5 ], 'r': [ None, 1.0, None ] }, norm)
 
         # Single exposures which are not in a list
-        self.assertEqual({ 'b': [ 1.0 ] }, tempfit.get_normalization_per_exp({ 'b': get_spectrum(1.0) }))
+        self.assertEqual({ 'b': [ 1.0 ] }, tempfit.get_normalization_per_exp(state, { 'b': get_spectrum(1.0) }))
 
         # Pixels masked by the normalization bits are ignored, even if they are used for fitting
         mask = np.zeros(3000, dtype=int)
@@ -769,23 +771,35 @@ class TestTempFit(TempFitTestBase):
         specs['b'][0].flux[:2000] = 100.0
         tempfit.mask_bits = 1
         tempfit.norm_mask_bits = 3
-        self.assertEqual({ 'b': [ 0.5, 1.5 ] }, tempfit.get_normalization_per_exp(specs))
+        self.assertEqual({ 'b': [ 0.5, 1.5 ] }, tempfit.get_normalization_per_exp(state, specs))
 
         # Negative pixels are included
         specs = { 'b': [ get_spectrum(1.0), get_spectrum(3.0) ] }
         specs['b'][0].flux[:1400] = -1.0
         specs['b'][0].flux[1400:1600] = 0.5
-        npt.assert_allclose(tempfit.get_normalization_per_exp(specs)['b'], [ 0.5 / 1.75, 3.0 / 1.75 ])
+        npt.assert_allclose(tempfit.get_normalization_per_exp(state, specs)['b'], [ 0.5 / 1.75, 3.0 / 1.75 ])
 
-        # No signal
-        specs = { 'b': [ get_spectrum(-1.0), get_spectrum(3.0) ] }
-        with self.assertRaises(ValueError):
-            tempfit.get_normalization_per_exp(specs)
+        self.assertEqual(TempFitFlag.OK, state.flags)
+
+        # Exposures without signal are left out, the mean is calculated from the rest
+        specs = { 'b': [ get_spectrum(-1.0), get_spectrum(1.0), get_spectrum(3.0) ], 'r': [ get_spectrum(2.0), get_spectrum(0.0), None ] }
+        self.assertEqual({ 'b': [ None, 0.5, 1.5 ], 'r': [ 1.0, None, None ] }, tempfit.get_normalization_per_exp(state, specs))
+        self.assertEqual(TempFitFlag.OK, state.flags)
+
+        # No signal in any of the exposures of an arm, all of them are kept
+        specs = { 'b': [ get_spectrum(-1.0), get_spectrum(-3.0), None ], 'r': [ get_spectrum(1.0), get_spectrum(3.0), None ] }
+        self.assertEqual({ 'b': [ 1.0, 1.0, None ], 'r': [ 0.5, 1.5, None ] }, tempfit.get_normalization_per_exp(state, specs))
+        self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
+
+        # Single exposure
+        state.flags = TempFitFlag.OK
+        self.assertEqual({ 'b': [ 1.0 ] }, tempfit.get_normalization_per_exp(state, { 'b': [ get_spectrum(-1.0) ] }))
+        self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
 
         # The same amplitude for all arms
         tempfit.amplitude_per_arm = False
         specs = { 'b': [ get_spectrum(1.0), get_spectrum(3.0) ], 'r': [ None, get_spectrum(3.0) ] }
-        self.assertEqual({ 'b': [ 0.5, 1.5 ], 'r': [ None, 1.5 ] }, tempfit.get_normalization_per_exp(specs))
+        self.assertEqual({ 'b': [ 0.5, 1.5 ], 'r': [ None, 1.5 ] }, tempfit.get_normalization_per_exp(state, specs))
 
     def test_process_spectrum(self):
         tempfit = self.get_tempfit()

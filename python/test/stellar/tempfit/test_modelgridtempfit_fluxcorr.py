@@ -619,6 +619,80 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
 
         return tempfit, state
 
+    def test_no_signal(self):
+        # Exposures with a negative median flux must be treated the same way as if they were missing
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+
+        def get_state(modify):
+            tempfit = self.get_tempfit(flux_correction=True, **params)
+            tempfit.amplitude_per_arm = True
+            tempfit.amplitude_per_exp = True
+            tempfit.mask_bits = 1
+
+            specs = {}
+            for arm in [ 'b', 'mr' ]:
+                specs[arm] = []
+                for i in range(3):
+                    np.random.seed(i)
+                    spec = self.get_observation(arm=arm, rv=100, M_H=-1.5, T_eff=4000, log_g=2.5)
+                    spec.mask = np.zeros(spec.wave.shape, dtype=int)
+                    spec.flux_corr = None
+                    spec.flux_model = None
+                    specs[arm].append(spec)
+            modify(specs)
+
+            state = tempfit.init_state(specs, rv_0=100, rv_bounds=(0, 200), params_0=params, params_fixed={ 'C': 0.0 })
+            state.rv_fit = 100
+            state.params_fit = params.copy()
+            return tempfit, state
+
+        def negative(specs):
+            specs['b'][1].flux = specs['b'][1].flux - 2 * np.nanmedian(specs['b'][1].flux)
+
+        def masked(specs):
+            specs['b'][1].mask[:] = 1
+
+        def missing(specs):
+            specs['b'][1] = None
+
+        def all_negative(specs):
+            for spec in specs['b']:
+                spec.flux = spec.flux - 2 * np.nanmedian(spec.flux)
+
+        res = {}
+        for name, modify in dict(missing=missing, masked=masked, negative=negative).items():
+            tempfit, state = get_state(modify)
+
+            self.assertEqual(TempFitFlag.OK, state.flags)
+            self.assertIsNone(state.spec_norm_exp['b'][1])
+            self.assertIsNone(state.pp_spec['b'][1])
+            self.assertIsNotNone(state.pp_spec['mr'][1])
+
+            specs, temps = tempfit.append_corrections_and_templates(
+                state, state.spectra, None, state.rv_fit, state.params_fit, match='template', apply_correction=False)
+
+            self.assertIsNone(temps['b'][1])
+            if specs['b'][1] is not None:
+                self.assertIsNone(specs['b'][1].flux_corr)
+                self.assertIsNone(specs['b'][1].flux_model)
+            self.assertIsNotNone(specs['b'][2].flux_corr)
+            self.assertIsNotNone(specs['b'][2].flux_model)
+
+            res[name] = [ specs[arm][i].flux_corr for arm, i in [ ('b', 0), ('b', 2), ('mr', 1) ] ]
+
+        for name in [ 'masked', 'negative' ]:
+            for a, b in zip(res['missing'], res[name]):
+                npt.assert_allclose(a, b, rtol=1e-6)
+
+        # No signal in any of the exposures of the arm, everything is fitted and the flag is kept
+        tempfit, state = get_state(all_negative)
+        self.assertEqual([ 1.0, 1.0, 1.0 ], state.spec_norm_exp['b'])
+        self.assertEqual(TempFitFlag.NOSIGNAL, state.flags)
+        self.assertTrue(all(s is not None for s in state.pp_spec['b']))
+
+        state, _, _ = tempfit.guess_rv_ml(state)
+        self.assertTrue(state.flags & TempFitFlag.NOSIGNAL)
+
     def test_calculate_F_jacobian(self):
         # When the model matches the observations, the Hessian of log L is the same as the
         # Fisher matrix calculated from the Jacobian. The parameters are not at the grid

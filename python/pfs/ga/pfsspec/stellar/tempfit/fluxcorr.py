@@ -363,7 +363,7 @@ class FluxCorr(CorrectionModel):
         """
 
         pp_specs = self.tempfit.preprocess_spectra(state, spectra)
-        pp_temps = self.tempfit.preprocess_templates(state, spectra, templates, rv)
+        pp_temps = self.tempfit.preprocess_templates(state, pp_specs, templates, rv)
         phi_0, chi_0, ndf_0 = self.eval_phi_chi(pp_specs, pp_temps)
         return self.eval_phi_chi(pp_specs, pp_temps)
 
