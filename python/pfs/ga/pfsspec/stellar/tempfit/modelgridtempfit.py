@@ -1927,7 +1927,7 @@ class ModelGridTempFit(TempFit):
                 method = 'L-BFGS-B',
                 options = dict(
                     maxiter = max_iter,
-                    eps = 1e-3,         # in sigma units
+                    eps = 1e-4,         # in sigma units
                     gtol = 0.05,        # in sigma units
                     ftol = ftol         # in log L units
                 )
