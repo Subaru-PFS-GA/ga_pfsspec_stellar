@@ -582,13 +582,27 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
 
     def test_guess_rv_ml_multimodal(self):
         params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
-        for multimodal in [ False, True ]:
+        for peak_gap, multimodal in [ (0.4, False), (0.6, True) ]:
             tempfit, state = self.get_noiseless_state(params)
-            tempfit.test_rv = lambda *args, **kwargs: multimodal
+            tempfit.RV_peak_gap = peak_gap
+            tempfit.RV_peak_distance = 123
+            tempfit.calculate_peak_gap = lambda x, log_L, distance: 0.5 if distance == 123 else None
             state, _, _ = tempfit.guess_rv_ml(state, method='max')
-            self.assertEqual(TempFitFlag.RVGUESSMULTIMODAL if multimodal else 0,
-                             state.flags & TempFitFlag.RVGUESSMULTIMODAL)
+            self.assertEqual(TempFitFlag.GUESSMULTIMODAL if multimodal else 0,
+                             state.flags & TempFitFlag.GUESSMULTIMODAL)
             self.assertIsNone(state.templates)
+
+    def test_guess_T_eff_ml_multimodal(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        for peak_gap, multimodal in [ (0.4, False), (0.6, True) ]:
+            tempfit, state = self.get_noiseless_state(params, photometry=True)
+            state.params_priors = {}
+            tempfit.T_eff_peak_gap = peak_gap
+            tempfit.T_eff_peak_distance = 123
+            tempfit.calculate_peak_gap = lambda x, log_L, distance: 0.5 if distance == 123 else None
+            state, _, _, _ = tempfit.guess_T_eff_ml(state)
+            self.assertEqual(TempFitFlag.GUESSMULTIMODAL if multimodal else 0,
+                             state.flags & TempFitFlag.GUESSMULTIMODAL)
 
     def test_run_mcmc(self):
         configs = [

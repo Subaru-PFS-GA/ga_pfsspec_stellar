@@ -29,6 +29,41 @@ class TestTempFit(TempFitTestBase):
 
         return tempfit
 
+    def test_calculate_peak_gap(self):
+        tempfit = self.get_tempfit()
+        x = np.linspace(-750, 750, 76)
+        peak = lambda x0, h: h * np.exp(-0.5 * (x - x0)**2 / 40**2)
+        gap = lambda log_L, distance=200: tempfit.calculate_peak_gap(x, log_L, distance)
+
+        # Single peak, second peak with different heights, same peak twice, no peak at all
+        npt.assert_allclose(1.0, gap(peak(-100, 50)), atol=1e-3)
+        npt.assert_allclose(0.7, gap(peak(-100, 50) + peak(300, 15)), atol=1e-2)
+        npt.assert_allclose(0.0, gap(peak(-100, 50) + peak(300, 50)), atol=1e-3)
+        self.assertEqual(0.0, gap(np.ones_like(x)))
+
+        # Broad slope without a peak
+        self.assertLess(gap(0.1 * x), 0.3)
+
+        # The second peak is too close
+        npt.assert_allclose(0.0, gap(peak(-100, 50) + peak(80, 50), distance=150), atol=1e-2)
+        npt.assert_allclose(1.0, gap(peak(-100, 50) + peak(80, 50), distance=350), atol=1e-2)
+
+        # Independent of the offset and scale of log L, ignores infinite values
+        log_L = peak(-100, 50) + peak(300, 15)
+        npt.assert_allclose(gap(log_L), gap(-1e4 + 7 * log_L))
+        log_L[-5:] = -np.inf
+        log_L[0] = np.nan
+        npt.assert_allclose(0.7, gap(log_L), atol=1e-2)
+
+        # Nothing to compare to
+        self.assertEqual(np.inf, gap(log_L, distance=2000))
+        self.assertEqual(np.inf, gap(np.full_like(x, -np.inf)))
+
+    def test_init_from_args_peak(self):
+        tempfit = self.get_tempfit()
+        tempfit.init_from_args(None, None, dict(RV_peak_gap=0.3, RV_peak_distance=150))
+        self.assertEqual((0.3, 150), (tempfit.RV_peak_gap, tempfit.RV_peak_distance))
+
     def init_tempfit_state(self, tempfit, specs, temps):
         return TempFitState(specs, temps)
     

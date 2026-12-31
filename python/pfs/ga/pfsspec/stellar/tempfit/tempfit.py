@@ -202,6 +202,9 @@ class TempFit():
             self.rv_scale = None            # Scale for the RV parameter
             self.rv_bias = None             # Bias for the RV parameter
 
+            self.RV_peak_gap = 0.5          # Minimum gap between the peak of log L and the second peak when guessing the RV, see `calculate_peak_gap`
+            self.RV_peak_distance = 200     # Minimum distance of the second peak, in km/s
+
             # Variables controlling flux correction
 
             self.amplitude_per_arm = False      # Estimate flux multiplier for each arm independently
@@ -254,6 +257,9 @@ class TempFit():
             self.rv_step = orig.rv_step
             self.rv_scale = orig.rv_scale
             self.rv_bias = orig.rv_bias
+
+            self.RV_peak_gap = orig.RV_peak_gap
+            self.RV_peak_distance = orig.RV_peak_distance
 
             self.amplitude_per_arm = orig.amplitude_per_arm
             self.amplitude_per_fiber = orig.amplitude_per_fiber
@@ -311,6 +317,9 @@ class TempFit():
 
         Parameter('rv').add_args(parser)
 
+        parser.add_argument('--RV_peak_gap', type=float, help='Minimum gap to the second peak of log L when guessing the RV, relative to the height of the peak above the median.\n')
+        parser.add_argument('--RV_peak_distance', type=float, help='Minimum distance of the second peak of log L when guessing the RV, km/s.\n')
+
         parser.add_argument('--amplitude-per-arm', action='store_true', dest='amplitude_per_arm', help='Flux correction per arm.\n')
         parser.add_argument('--amplitude-per-fiber', action='store_true', dest='amplitude_per_fiber', help='Flux correction per fiber.\n')
         parser.add_argument('--amplitude-per-exp', action='store_true', dest='amplitude_per_exp', help='Flux correction per exposure.\n')
@@ -366,6 +375,9 @@ class TempFit():
         self.rv_step = rv.generate_step_size(step_size_factor=0.1)     # RV step size for RV guess, MCMC sampling, etc.
         self.rv_scale = rv.scale if rv.has_scale() else self.RV_SCALE_DEFAULT
         self.rv_bias = rv.bias if rv.has_bias() else self.RV_BIAS_DEFAULT
+
+        self.RV_peak_gap = get_arg('RV_peak_gap', self.RV_peak_gap, args)
+        self.RV_peak_distance = get_arg('RV_peak_distance', self.RV_peak_distance, args)
 
         self.amplitude_per_arm = get_arg('amplitude_per_arm', self.amplitude_per_arm, args)
         self.amplitude_per_fiber = get_arg('amplitude_per_fiber', self.amplitude_per_fiber, args)
@@ -2867,12 +2879,13 @@ class TempFit():
             log_L = medfilt(log_L, kernel_size=5)
             logger.info("Smoothed the log likelihood curve with a median filter before guessing RV.")
 
-        # Check if log L around the best guess multimodal
-        multimodal = self.test_rv(state, rv=rv, log_L=log_L)
+        # Check if log L has a second peak which is almost as good as the best guess
+        peak_gap = self.calculate_peak_gap(rv, log_L, self.RV_peak_distance)
+        logger.info(f"Gap between the best guess RV and the second peak of log L is {peak_gap:0.3f}.")
 
-        if multimodal:
-            state.flags |= TempFitFlag.RVGUESSMULTIMODAL
-            logger.warning("Log likelihood around the best guess RV is multimodal.")
+        if peak_gap < self.RV_peak_gap:
+            state.flags |= TempFitFlag.GUESSMULTIMODAL
+            logger.warning("Log likelihood is multimodal when guessing the RV.")
         
         # Mask out infs here in case the prior is very narrow
         mask = (~np.isnan(log_L) & ~np.isinf(log_L))
@@ -3011,6 +3024,49 @@ class TempFit():
                                         state.log_L_0, state.log_L_fit, log_L_fun)
 
         return TempFitResults.from_state(state), state
+
+    def calculate_peak_gap(self, x, log_L, distance):
+        """
+        Calculate how much the maximum of log L stands out from the rest of the curve.
+
+        The gap is the difference between the maximum and the highest value at least `distance` away
+        from it, divided by the height of the maximum above the median of log L. This makes it independent
+        of the arbitrary offset and the scale of log L. It is about 1 for a single prominent peak and about
+        0 when there is another peak of the same height, or log L is flat. Since the second highest value
+        is not required to be a local maximum, the gap is also small when log L is a broad slope without
+        a real peak.
+
+        Parameters
+        ----------
+        x : ndarray
+            Parameter values, such as RV or T_eff
+        log_L : ndarray
+            Values of log L, infinite values and NaNs are ignored
+        distance : float
+            Minimum distance of the second peak from the maximum, in the units of `x`
+
+        Returns
+        -------
+        float
+            Relative gap, or infinity if there are no values far enough from the maximum
+        """
+
+        mask = np.isfinite(log_L)
+        x, log_L = x[mask], log_L[mask]
+
+        if log_L.size == 0:
+            return np.inf
+
+        imax = np.argmax(log_L)
+        far = np.abs(x - x[imax]) >= distance
+        height = log_L[imax] - np.median(log_L)
+
+        if not np.any(far):
+            return np.inf
+        elif height == 0:
+            return 0.0
+        else:
+            return (log_L[imax] - np.max(log_L[far])) / height
 
     def test_rv(self, state, rv=None, log_L=None, sigma=3.0, steps=31, log_L_fun=None):
         """

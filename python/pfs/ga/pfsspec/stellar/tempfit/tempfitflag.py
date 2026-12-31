@@ -16,7 +16,7 @@ class TempFitFlag(IntFlag):
     BADERROR = 1 << 5               # Errors could not be calculated
     BADCOV = 1 << 6                 # Covariance matrix could not be calculated
     UNLIKELYPRIOR = 1 << 7          # Unlikely prior
-    RVGUESSMULTIMODAL = 1 << 8      # "log L(RV) during guess is multimodal"
+    GUESSMULTIMODAL = 1 << 8        # "log L(RV) or log L(T_eff) during guess is multimodal"
     RVFITMULTIMODAL = 1 << 9        # "log L(RV) around best fit is multimodal"
     NODATA = 1 << 10                # No data to fit, possibly missing 2d output
     NORVPOLISH = 1 << 11            # RV polishing step failed or not performed

@@ -12,6 +12,7 @@ from pfs.ga.pfsspec.core.sampling import MCMC
 from pfs.ga.pfsspec.core import Physics
 from pfs.ga.pfsspec.core.sampling import Parameter, Distribution
 from pfs.ga.pfsspec.core.util.timer import Timer
+from pfs.ga.pfsspec.core.util.args import get_arg
 
 from .tempfit import TempFit
 from .tempfitflag import TempFitFlag
@@ -99,6 +100,9 @@ class ModelGridTempFit(TempFit):
             self.params_scale = None         # Scaling factor for each parameter to improve numerical stability
             self.params_bias = None          # Bias for each parameter to improve numerical stability
             self.params_main = [ 'M_H', 'T_eff', 'log_g' ]      # The fit is bad if any of these is at the edge
+
+            self.T_eff_peak_gap = 0.5        # Minimum gap between the peak of log L and the second peak when guessing T_eff, see `calculate_peak_gap`
+            self.T_eff_peak_distance = 1500  # Minimum distance of the second peak, in K
         else:
             self.push_down_convolution = orig.push_down_convolution
             self.template_grids = orig.template_grids
@@ -115,6 +119,9 @@ class ModelGridTempFit(TempFit):
             self.params_scale = orig.params_scale
             self.params_bias = orig.params_bias
             self.params_main = orig.params_main
+
+            self.T_eff_peak_gap = orig.T_eff_peak_gap
+            self.T_eff_peak_distance = orig.T_eff_peak_distance
             
     def reset(self):
         super().reset()
@@ -129,9 +136,15 @@ class ModelGridTempFit(TempFit):
 
     def add_args(self, config, parser):
         super().add_args(config, parser)
+
+        parser.add_argument('--T_eff_peak_gap', type=float, help='Minimum gap to the second peak of log L when guessing T_eff, relative to the height of the peak above the median.\n')
+        parser.add_argument('--T_eff_peak_distance', type=float, help='Minimum distance of the second peak of log L when guessing T_eff, K.\n')
     
     def init_from_args(self, script, config, args):
         super().init_from_args(script, config, args)
+
+        self.T_eff_peak_gap = get_arg('T_eff_peak_gap', self.T_eff_peak_gap, args)
+        self.T_eff_peak_distance = get_arg('T_eff_peak_distance', self.T_eff_peak_distance, args)
     
         # Look up template parameters from the command-line. Figure out the ones that
         # are sampled randomly and ones that are fixed
@@ -1425,6 +1438,14 @@ class ModelGridTempFit(TempFit):
         elif np.all(log_L[mask] == 0.0):
             logger.warning("Synthetic fluxes are unavailable; using the mean T_eff as the initial guess.")
             method = 'mean'
+        else:
+            # Check if log L has a second peak which is almost as good as the best guess
+            peak_gap = self.calculate_peak_gap(T_eff, log_L, self.T_eff_peak_distance)
+            logger.info(f"Gap between the best guess T_eff and the second peak of log L is {peak_gap:0.3f}.")
+
+            if peak_gap < self.T_eff_peak_gap:
+                state.flags |= TempFitFlag.GUESSMULTIMODAL
+                logger.warning("Log likelihood is multimodal when guessing T_eff.")
 
         T_eff_guess = None
         good = False
