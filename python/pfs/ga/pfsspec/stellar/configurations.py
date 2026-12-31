@@ -1,7 +1,7 @@
 from pfs.ga.pfsspec.core import Pipeline
 from pfs.ga.pfsspec.core.grid import ArrayGrid, RbfGrid
 from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
-from pfs.ga.pfsspec.stellar.grid.bosz.io import Bosz2017GridReader, Bosz2017GridDownloader, Bosz2024GridDownloader
+from pfs.ga.pfsspec.stellar.grid.bosz.io import Bosz2017GridReader, Bosz2017GridDownloader, Bosz2024GridReader, Bosz2024GridDownloader
 from pfs.ga.pfsspec.stellar.grid.phoenix import Phoenix
 from pfs.ga.pfsspec.stellar.grid.phoenix.io import PhoenixGridReader, PhoenixGridDownloader
 from pfs.ga.pfsspec.stellar.grid.grid7.io import Grid7GridReader
@@ -43,6 +43,12 @@ IMPORT_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
             'type': Bosz2017GridReader,
+            'pipelines': {
+                'basic': Pipeline
+            },
+        },
+        'bosz2024': {
+            'type': Bosz2024GridReader,
             'pipelines': {
                 'basic': Pipeline
             },

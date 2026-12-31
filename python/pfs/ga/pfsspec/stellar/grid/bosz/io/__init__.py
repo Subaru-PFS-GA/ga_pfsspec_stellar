@@ -5,5 +5,6 @@ from .bosz2017spectrumreader import Bosz2017SpectrumReader
 from .bosz2024spectrumreader import Bosz2024SpectrumReader
 from .boszgridreaderbase import BoszGridReaderBase
 from .bosz2017gridreader import Bosz2017GridReader
+from .bosz2024gridreader import Bosz2024GridReader
 from .bosz2017griddownloader import Bosz2017GridDownloader
 from .bosz2024griddownloader import Bosz2024GridDownloader

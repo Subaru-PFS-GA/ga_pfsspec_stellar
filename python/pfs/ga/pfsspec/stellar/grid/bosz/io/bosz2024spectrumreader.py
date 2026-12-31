@@ -1,24 +1,36 @@
+import os
 import re
+import numpy as np
 
+from pfs.ga.pfsspec.stellar.grid.bosz import BoszSpectrum
 from .boszspectrumreaderbase import BoszSpectrumReaderBase
 
 class Bosz2024SpectrumReader(BoszSpectrumReaderBase):
 
     # NOTE: the resampled spectra contain the flux and the continuum only, the wavelengths are
-    #       in a separate file for each resolution.
+    #       in a separate file for each resolution. Wavelengths are in air, as opposed to BOSZ 2017
+    #       which is in vacuum. The spectra are already convolved to the resolution.
 
     BASE_URL = 'https://archive.stsci.edu/hlsps/bosz/bosz2024'
 
     RESOLUTIONS = [ 500, 1000, 2000, 5000, 10000, 20000, 50000 ]
     V_TURBS = [ 0, 1, 2, 4 ]
 
+    # The files contain the Eddington flux H, multiply by 4 to match the units of BOSZ 2017
+    FLUX_SCALE = 4.0
+
+    # The air to vacuum conversion is not valid below this limit
+    MIN_WAVE = 2000.0
+
     def __init__(self, path=None, wave_lim=None, resolution=None, v_turb=None, orig=None):
         super(Bosz2024SpectrumReader, self).__init__(path=path, wave_lim=wave_lim, resolution=resolution, orig=orig)
 
         if not isinstance(orig, Bosz2024SpectrumReader):
             self.v_turb = v_turb if v_turb is not None else 1
+            self.wave = None            # Wavelengths, the same for every spectrum
         else:
             self.v_turb = v_turb if v_turb is not None else orig.v_turb
+            self.wave = orig.wave
 
     def add_args(self, parser):
         super(Bosz2024SpectrumReader, self).add_args(parser)
@@ -29,6 +41,27 @@ class Bosz2024SpectrumReader(BoszSpectrumReaderBase):
         super(Bosz2024SpectrumReader, self).init_from_args(args)
 
         self.v_turb = self.get_arg('v_turb', self.v_turb, args)
+
+    def read_spectrum(self, file):
+        # The wavelength file is next to the spectra
+        if self.wave is None:
+            self.wave = np.loadtxt(os.path.join(os.path.dirname(file), self.get_wave_filename()))
+
+        filt = self.get_wave_filter(self.wave)
+        wave = self.wave[filt]
+
+        if wave[0] < self.MIN_WAVE:
+            raise ValueError(f'Cannot convert air wavelengths below {self.MIN_WAVE} A to vacuum, use --lambda to limit the wavelength range.')
+
+        data = np.loadtxt(file)
+
+        spec = BoszSpectrum()
+        spec.wave = wave
+        spec.flux = self.FLUX_SCALE * data[filt, 0]
+        spec.cont = self.FLUX_SCALE * data[filt, 1]
+        spec.is_wave_vacuum = False
+
+        return spec
 
     def get_resolution_name(self):
         if self.resolution not in self.RESOLUTIONS:
