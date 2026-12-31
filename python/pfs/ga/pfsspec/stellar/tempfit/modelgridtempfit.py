@@ -87,6 +87,9 @@ class ModelGridTempFit(TempFit):
             self.push_down_convolution = True
             self.template_grids = None       # Model grids for each spectrograph arm
             self.synthmag_grids = None       # Template grids to calculate synthetic magnitudes
+
+            self.template_interpolation = None      # Template interpolation used everywhere: 'linear', 'cubic' or None for the default of the grid
+            self.template_cubic_params = None       # List of template parameters to use cubic interpolation along
             
             self.params_0 = None             # Dict of initial template parameters
             self.params_fixed = None         # List of names of template params not fitted
@@ -100,6 +103,9 @@ class ModelGridTempFit(TempFit):
             self.push_down_convolution = orig.push_down_convolution
             self.template_grids = orig.template_grids
             self.synthmag_grids = orig.synthmag_grids
+
+            self.template_interpolation = orig.template_interpolation
+            self.template_cubic_params = orig.template_cubic_params
 
             self.params_0 = orig.params_0
             self.params_fixed = orig.params_fixed
@@ -177,6 +183,13 @@ class ModelGridTempFit(TempFit):
     def create_trace(self):
         return ModelGridTempFitTrace()
 
+    def interpolate_template(self, grid, **kwargs):
+        # Interpolate a template with the interpolation method that is currently set
+        return grid.interpolate_model(
+            interpolation=self.template_interpolation,
+            cubic_params=self.template_cubic_params,
+            **kwargs)
+
     def get_templates(self, state, spectra, params):
         # Return the templates corresponding to the parameters.
         # Different grids are used for the different arms
@@ -195,13 +208,12 @@ class ModelGridTempFit(TempFit):
             else:
                 psf = None 
 
-            # TODO: allow higher order interpolation
             if state.template_wlim is not None:
                 wlim = state.template_wlim[arm]
             else:
                 wlim = None
 
-            temp = grid.interpolate_model(psf=psf, wlim=wlim, **params)
+            temp = self.interpolate_template(grid, psf=psf, wlim=wlim, **params)
 
             # Interpolation failed
             if temp is None:
@@ -360,7 +372,7 @@ class ModelGridTempFit(TempFit):
                     pp = { p: 0.0 for i, p, ax in grid.enumerate_axes() }
                     pp.update(params)
 
-                    temp = grid.interpolate_model(**pp)
+                    temp = self.interpolate_template(grid, **pp)
 
                     if temp is not None:
                         # Apply extinction
@@ -1737,7 +1749,7 @@ class ModelGridTempFit(TempFit):
             
         if out.success or out.nit == self.max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
-            logger.info(f"Optimize message: {out.message}")
+            logger.info(f"Optimizer message: {out.message}")
             logger.info(f"Optimizer number of iterations: {out.nit}, "
                         f"number of function evaluations: {out.nfev}")
 
@@ -1891,7 +1903,7 @@ class ModelGridTempFit(TempFit):
         
         if out.success or out.nit == max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
-            logger.info(f"Optimize message: {out.message}")
+            logger.info(f"Optimizer message: {out.message}")
             logger.info(f"Optimizer number of iterations: {out.nit}, "
                         f"number of function evaluations: {out.nfev}")
 
@@ -1931,7 +1943,7 @@ class ModelGridTempFit(TempFit):
             
         if out.success or out.nit == max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
-            logger.info(f"Optimize message: {out.message}")
+            logger.info(f"Optimizer message: {out.message}")
             logger.info(f"Optimizer number of iterations: {out.nit}, "
                         f"number of function evaluations: {out.nfev}")
 
@@ -1967,7 +1979,7 @@ class ModelGridTempFit(TempFit):
             
         if out.success or out.nit == max_iter:
             # Even if the number of max iterations reached, we should have a somewhat valid result
-            logger.info(f"Optimize message: {out.message}")
+            logger.info(f"Optimizer message: {out.message}")
             logger.info(f"Optimizer number of iterations: {out.nit}, "
                         f"number of function evaluations: {out.nfev}")
 

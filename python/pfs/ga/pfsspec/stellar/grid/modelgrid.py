@@ -961,7 +961,7 @@ class ModelGrid(PfsObject):
             psf=psf,
             idx=idx)
 
-    def interpolate_model(self, denormalize=True, interpolation=None, wlim=None, psf=None, **kwargs):
+    def interpolate_model(self, denormalize=True, interpolation=None, cubic_params=None, wlim=None, psf=None, **kwargs):
         """
         Interpolates the model to the specified stellar parameters.
 
@@ -970,7 +970,11 @@ class ModelGrid(PfsObject):
         denormalize : bool
             Denormalize the flux to physical units using the continuum model, if any
         interpolation : str
-            Interpolation method: 'linear', 'spline', 'rbf', depending on what the grid supports
+            Interpolation method: 'linear' or 'cubic' for array grids and 'rbf' for RBF grids. If None,
+            the default is 'linear' for array grids and 'rbf' for RBF grids.
+        cubic_params : list of str
+            Name of the parameters to use cubic interpolation along, see `interpolate_model_cubic`.
+            Only used when `interpolation` is 'cubic'.
         wlim : slice
             Wavelength limits for the returned spectrum
         psf : PSF
@@ -985,19 +989,36 @@ class ModelGrid(PfsObject):
         """
 
         if self.array_grid is not None:
+            supported = ['linear', 'cubic']
+        elif self.rbf_grid is not None:
+            supported = ['rbf']
+        else:
+            raise NotImplementedError()
+
+        if interpolation is None:
+            interpolation = supported[0]
+        elif interpolation not in supported:
+            raise ValueError(f"Interpolation method `{interpolation}` is not supported by the grid, use one of {supported}.")
+
+        if interpolation == 'linear':
             return self.interpolate_model_linear(
                 denormalize=denormalize,
                 wlim=wlim,
                 psf=psf,
                 **kwargs)
-        elif self.rbf_grid is not None:
-            return self.interpolate_model_rbf(
+        elif interpolation == 'cubic':
+            return self.interpolate_model_cubic(
+                cubic_params=cubic_params,
                 denormalize=denormalize,
                 wlim=wlim,
                 psf=psf,
                 **kwargs)
         else:
-            return NotImplementedError()
+            return self.interpolate_model_rbf(
+                denormalize=denormalize,
+                wlim=wlim,
+                psf=psf,
+                **kwargs)
 
     def get_nearest_model(self, denormalize=True, wlim=None, psf=None, **kwargs):
         """
@@ -1065,6 +1086,48 @@ class ModelGrid(PfsObject):
 
         return self.interpolate_model_impl(
             'linear',
+            interp_fun,
+            denormalize=denormalize,
+            wlim=wlim,
+            psf=psf,
+            **kwargs)
+
+    def interpolate_model_cubic(self, cubic_params=None, denormalize=True, wlim=None, psf=None, **kwargs):
+        """
+        Interpolates the model to the given stellar parameters using cubic interpolation along
+        some of the axes and linear interpolation along the rest. As opposed to the linear interpolation,
+        there are no kinks at the grid points along the cubic axes. See `ArrayGrid.interpolate_value_cubic`.
+
+        Parameters
+        ----------
+        cubic_params : list of str
+            Name of the parameters to use cubic interpolation along. All parameters, if None.
+        denormalize : bool
+            Denormalize the flux to physical units using the continuum model, if any
+        wlim : slice
+            Wavelength limits for the returned spectrum
+        psf : PSF
+            Convolution kernel
+        kwargs : dict
+            Stellar parameters
+
+        Returns
+        -------
+        Spectrum
+            Model spectrum
+        """
+
+        def interp_fun(name, pre_process, cache_key_prefix, wlim, idx, **kwargs):
+            return self.grid.interpolate_value_cubic(
+                name,
+                cubic_params=cubic_params,
+                pre_process=pre_process,
+                cache_key_prefix=cache_key_prefix,
+                s=wlim,
+                **kwargs)
+
+        return self.interpolate_model_impl(
+            'cubic',
             interp_fun,
             denormalize=denormalize,
             wlim=wlim,
@@ -1172,7 +1235,7 @@ class ModelGrid(PfsObject):
         Parameters
         ----------
         method : str
-            Interpolation method. Supported methods are 'grid', 'nearest', 'linear', 'spline', 'rbf'.
+            Interpolation method. Supported methods are 'grid', 'nearest', 'linear', 'cubic', 'spline', 'rbf'.
         interp_fun : function
             Interpolation function to be called on the grid object.
         denormalize : bool

@@ -425,6 +425,58 @@ class TestModelGridTempFitFluxCorr(TempFitTestBase):
 
         ax.plot(res.rv_mcmc.ravel(), res.params_mcmc['T_eff'].ravel(), '.')
 
+    def test_template_interpolation(self):
+        params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
+        tempfit, state = self.get_noiseless_state(params, photometry=True)
+        state.rv_step = 1.0
+        state.params_steps = state.params_scale
+        self.assertIsNone(tempfit.template_interpolation)
+
+        # Linear is the default
+        cubic = dict(interpolation='cubic', cubic_params=['T_eff', 'log_g'])
+        grid = tempfit.template_grids['b']
+        kwargs = dict(psf=tempfit.template_psf['b'] if tempfit.template_psf is not None else None,
+                      wlim=state.template_wlim['b'], **params)
+        temp, _ = tempfit.get_templates(state, state.spectra, params)
+        np.testing.assert_array_equal(grid.interpolate_model(**kwargs).flux, temp['b'].flux)
+
+        tempfit.template_interpolation = cubic['interpolation']
+        tempfit.template_cubic_params = cubic['cubic_params']
+        temp, _ = tempfit.get_templates(state, state.spectra, params)
+        np.testing.assert_array_equal(grid.interpolate_model(**cubic, **kwargs).flux, temp['b'].flux)
+        self.assertFalse(np.array_equal(grid.interpolate_model(**kwargs).flux, temp['b'].flux))
+
+        # The method is used everywhere, also by the optimizers and for the photometry
+        methods = set()
+        for grid in tempfit.template_grids.values():
+            def interpolate_model(*args, interpolate_model=grid.interpolate_model, **kwargs):
+                methods.add((kwargs['interpolation'], tuple(kwargs['cubic_params'])))
+                return interpolate_model(*args, **kwargs)
+
+            grid.interpolate_model = interpolate_model
+
+        def optimizer(x_0, steps, bounds, llh, *args, **kwargs):
+            llh(x_0)
+            return x_0, TempFitFlag.OK
+
+        tempfit.optimize_nelder_mead = optimizer
+        tempfit.optimize_gradient = optimizer
+
+        state.params_priors = {}
+        for step in [ tempfit.guess_T_eff_ml,
+                      lambda state: tempfit.run_ml(state, method='Nelder-Mead'),
+                      lambda state: tempfit.run_ml(state, method='gradient'),
+                      tempfit.calculate_cov_ml,
+                      tempfit.finish_ml ]:
+            methods.clear()
+            step(state)
+            self.assertEqual({ ('cubic', ('T_eff', 'log_g')) }, methods)
+
+        # Wrong settings raise an exception
+        tempfit.template_cubic_params = ['T_Eff']
+        with self.assertRaises(ValueError):
+            tempfit.get_templates(state, state.spectra, params)
+
     def test_run_ml_failed(self):
         params = dict(M_H=-1.45, T_eff=4050, log_g=2.2, a_M=0.05, C=0.0)
         tempfit, state = self.get_noiseless_state(params)

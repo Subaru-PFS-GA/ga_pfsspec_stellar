@@ -1,4 +1,5 @@
 import os
+import numpy as np
 
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
 from pfs.ga.pfsspec.core.obsmod.psf import PcaPsf
@@ -196,6 +197,58 @@ class TestModelGrid(StellarTestBase):
         grid = self.get_test_grid(args)
         spec = grid.interpolate_model_linear(M_H=-1.2, T_eff=4125, log_g=4.3, C_M=0, a_M=0)
         self.assertIsNotNone(spec)
+
+    def test_interpolate_model_cubic(self):
+        args = {}
+        grid = self.get_test_grid(args)
+        params = dict(M_H=-1.2, T_eff=4125, log_g=4.3, C_M=0, a_M=0)
+        cubic_params = ['T_eff', 'log_g']
+
+        linear = grid.interpolate_model_linear(**params)
+        cubic = grid.interpolate_model_cubic(cubic_params=cubic_params, **params)
+        self.assertEqual(linear.wave.shape, cubic.flux.shape)
+        self.assertEqual(params['T_eff'], cubic.T_eff)
+        self.assertEqual(params['log_g'], cubic.log_g)
+
+        # Both the flux and the continuum are different from the linear interpolation, but not by much
+        for a, b in [(linear.flux, cubic.flux), (linear.cont, cubic.cont)]:
+            self.assertFalse(np.allclose(a, b, rtol=1e-6, atol=0))
+            self.assertLess(np.abs(np.median(b / a) - 1), 0.05)
+
+        # Without cubic parameters it is the same as the linear interpolation
+        spec = grid.interpolate_model_cubic(cubic_params=[], **params)
+        np.testing.assert_allclose(spec.flux, linear.flux)
+        np.testing.assert_allclose(spec.cont, linear.cont)
+
+        # It is the model itself at the grid points
+        params = dict(M_H=0., T_eff=4500, log_g=4, C_M=0, a_M=0)
+        spec = grid.interpolate_model_cubic(**params)
+        np.testing.assert_allclose(spec.flux, grid.get_nearest_model(**params).flux)
+
+        # Outside the grid
+        self.assertIsNone(grid.interpolate_model_cubic(**{ **params, 'T_eff': 1000 }))
+
+    def test_interpolate_model_method(self):
+        args = {}
+        grid = self.get_test_grid(args)
+        params = dict(M_H=-1.2, T_eff=4125, log_g=4.3, C_M=0, a_M=0)
+        cubic_params = ['T_eff', 'log_g']
+
+        # Linear is the default
+        linear = grid.interpolate_model_linear(**params)
+        np.testing.assert_array_equal(linear.flux, grid.interpolate_model(**params).flux)
+        np.testing.assert_array_equal(linear.flux, grid.interpolate_model(interpolation='linear', **params).flux)
+        np.testing.assert_array_equal(linear.flux, grid.interpolate_model(interpolation='linear', cubic_params=cubic_params, **params).flux)
+
+        cubic = grid.interpolate_model_cubic(cubic_params=cubic_params, **params)
+        spec = grid.interpolate_model(interpolation='cubic', cubic_params=cubic_params, **params)
+        np.testing.assert_array_equal(cubic.flux, spec.flux)
+
+        # Wrong settings
+        with self.assertRaises(ValueError):
+            grid.interpolate_model(interpolation='rbf', **params)
+        with self.assertRaises(ValueError):
+            grid.interpolate_model(interpolation='cubic', cubic_params=['T_Eff'], **params)
 
     def test_interpolate_model_spline(self):
         args = {}
