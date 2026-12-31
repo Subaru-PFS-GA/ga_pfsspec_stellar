@@ -4,14 +4,14 @@ import numpy as np
 
 from pfs.ga.pfsspec.core.grid import RbfGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 
 from ...core.test_base import TestBase
 
 class TestModelGrid_Pca_Rbf(TestBase):
     def get_test_grid(self, args):
         file = os.path.join(self.PFSSPEC_DATA_PATH, 'models/stellar/rbf/bosz/bosz_50000_FGK/pca-rbf/spectra.h5')
-        grid = ModelGrid(Bosz(pca=True), RbfGrid)
+        grid = ModelGrid(Bosz2017(pca=True), RbfGrid)
         grid.load(file, format='h5')
         grid.init_from_args(args)
 

@@ -5,7 +5,7 @@ import numpy as np
 
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 from pfs.ga.pfsspec.stellar.grid.phoenix import Phoenix
 
 from ...core.test_base import TestBase
@@ -13,7 +13,7 @@ from ...core.test_base import TestBase
 class TestModelGrid_Pca(TestBase):
     def get_test_grid(self, args, preload_arrays=False):
         #file = os.path.join(self.PFSSPEC_DATA_PATH, 'models/stellar/rbf/bosz/bosz_5000_GF/pca/spectra.h5')
-        #grid = ModelGrid(Bosz(pca=True), ArrayGrid)
+        #grid = ModelGrid(Bosz2017(pca=True), ArrayGrid)
         
         file = os.path.join(self.PFSSPEC_DATA_PATH, 'models/stellar/rbf/phoenix/phoenix_HiRes_GK/pca_none_weights_3/spectra.h5')
         grid = ModelGrid(Phoenix(pca=True), ArrayGrid)

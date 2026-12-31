@@ -3,11 +3,16 @@ import numpy as np
 from ..modelgridconfig import ModelGridConfig
 from .boszspectrum import BoszSpectrum
 
-class Bosz(ModelGridConfig):
+class BoszBase(ModelGridConfig):
+    """
+    Common configuration of the different versions of the BOSZ grid. The versions differ in
+    the T_eff and log_g axes only.
+    """
+
     def __init__(self, orig=None, normalized=False, pca=False):
         super().__init__(orig=orig, normalized=normalized, pca=pca)
 
-        if isinstance(orig, Bosz):
+        if isinstance(orig, BoszBase):
             pass
         else:
             pass
@@ -18,12 +23,16 @@ class Bosz(ModelGridConfig):
     def init_from_args(self, config, args):
         super().init_from_args(config, args)
 
+    def get_T_eff_values(self):
+        raise NotImplementedError()
+
+    def get_log_g_values(self):
+        raise NotImplementedError()
+
     def init_axes(self, grid):
         grid.init_axis('M_H', np.arange(-2.5, 1.0, 0.25))
-        grid.init_axis('T_eff', np.hstack((np.arange(3500.0, 12250.0, 250.0),
-                                             np.arange(12500.0, 20000.0, 500.0),
-                                             np.arange(20000.0, 36000.0, 1000.0))))
-        grid.init_axis('log_g', np.arange(0, 5.5, 0.5))
+        grid.init_axis('T_eff', self.get_T_eff_values())
+        grid.init_axis('log_g', self.get_log_g_values())
         grid.init_axis('C_M', np.arange(-0.75, 0.75, 0.25))
         grid.init_axis('a_M', np.arange(-0.25, 0.75, 0.25))
 

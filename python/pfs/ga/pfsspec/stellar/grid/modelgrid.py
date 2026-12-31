@@ -55,6 +55,16 @@ class ModelGrid(PfsObject):
 
     PREFIX_MODELGRID = 'modelgrid'
 
+    # Grid configurations which were renamed since they were written to the HDF5 files
+    RENAMED_CONFIGS = {
+        'Bosz': 'Bosz2017',
+    }
+
+    # Packages of the grid configurations, if different from the lower case name of the class
+    CONFIG_PACKAGES = {
+        'Bosz2017': 'bosz',
+    }
+
     def __init__(self, config, grid_type, orig=None):
         """
         Initializes a new instance of ModelGrid. Use `from_file` instead to
@@ -172,7 +182,9 @@ class ModelGrid(PfsObject):
         modelgrid_type = globals()[modelgrid_type]
 
         # The grid config should be loaded manually
-        module = importlib.import_module(f'.{modelgrid_config.lower()}', 'pfs.ga.pfsspec.stellar.grid')
+        modelgrid_config = cls.RENAMED_CONFIGS.get(modelgrid_config, modelgrid_config)
+        package = cls.CONFIG_PACKAGES.get(modelgrid_config, modelgrid_config.lower())
+        module = importlib.import_module(f'.{package}', 'pfs.ga.pfsspec.stellar.grid')
         modelgrid_config_type = getattr(module, modelgrid_config)
 
         logger.debug(f'Inferred model grid type {modelgrid_type}({modelgrid_config}, pca={is_pca})')
@@ -530,6 +542,7 @@ class ModelGrid(PfsObject):
             raise Exception("Grid type `{}` doesn't match type `{}` in data file.".format(type(self).__name__, t))
 
         t = self.load_item('/'.join((self.PREFIX_MODELGRID, 'config')), str)
+        t = self.RENAMED_CONFIGS.get(t, t)
         if t != type(self.config).__name__:
             raise Exception("Grid config type `{}` doesn't match config type `{}` in data file.".format(type(self.config).__name__, t))
 

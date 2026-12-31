@@ -2,7 +2,7 @@ import os
 
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 from pfs.ga.pfsspec.stellar.grid.phoenix import Phoenix
 from pfs.ga.pfsspec.stellar.grid.gk2025 import GK2025
 

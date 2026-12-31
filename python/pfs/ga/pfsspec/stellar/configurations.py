@@ -1,7 +1,7 @@
 from pfs.ga.pfsspec.core import Pipeline
 from pfs.ga.pfsspec.core.grid import ArrayGrid, RbfGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
-from pfs.ga.pfsspec.stellar.grid.bosz.io import BoszGridReader, BoszGridDownloader
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
+from pfs.ga.pfsspec.stellar.grid.bosz.io import Bosz2017GridReader, Bosz2017GridDownloader
 from pfs.ga.pfsspec.stellar.grid.phoenix import Phoenix
 from pfs.ga.pfsspec.stellar.grid.phoenix.io import PhoenixGridReader, PhoenixGridDownloader
 from pfs.ga.pfsspec.stellar.grid.grid7.io import Grid7GridReader
@@ -20,7 +20,7 @@ from pfs.ga.pfsspec.learn.dnn import SimpleModelPredictor, ClassificationModelPr
 DOWNLOAD_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
-            'type': BoszGridDownloader
+            'type': Bosz2017GridDownloader
         },
         'phoenix': {
             'type': PhoenixGridDownloader
@@ -39,7 +39,7 @@ MERGE_CONFIGURATIONS = {
 IMPORT_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
-            'type': BoszGridReader,
+            'type': Bosz2017GridReader,
             'pipelines': {
                 'basic': Pipeline
             },
@@ -69,7 +69,7 @@ CONVERT_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
             'type': ModelGridConverter,
-            'config': Bosz(),
+            'config': Bosz2017(),
             'pipelines': {
                 'basic': Pipeline
             }
@@ -88,7 +88,7 @@ FIT_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
             'type': ModelGridFit,
-            'config': Bosz()
+            'config': Bosz2017()
         },
         'phoenix': {
             'type': ModelGridFit,
@@ -101,7 +101,7 @@ RBF_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
             'type': ModelRbfGridBuilder,
-            'config': Bosz()
+            'config': Bosz2017()
         },
         'phoenix': {
             'type': ModelRbfGridBuilder,
@@ -114,7 +114,7 @@ PCA_CONFIGURATIONS = {
     'stellar-grid': {
         'bosz': {
             'type': ModelPcaGridBuilder,
-            'config': Bosz()
+            'config': Bosz2017()
         },
         'phoenix': {
             'type': ModelPcaGridBuilder,

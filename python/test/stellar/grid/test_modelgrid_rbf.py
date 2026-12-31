@@ -4,7 +4,7 @@ import numpy as np
 
 from pfs.ga.pfsspec.core.grid import RbfGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 
 from ...core.test_base import TestBase
 

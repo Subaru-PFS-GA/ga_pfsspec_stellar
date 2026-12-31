@@ -3,8 +3,8 @@ import numpy as np
 
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
-from pfs.ga.pfsspec.stellar.grid.bosz.io import BoszGridReader, BoszSpectrumReader
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
+from pfs.ga.pfsspec.stellar.grid.bosz.io import Bosz2017GridReader, Bosz2017SpectrumReader
 
 from .....core.test_base import TestBase
 
@@ -12,11 +12,11 @@ class TestBoszGridReader(TestBase):
     def create_grid_reader(self):
         path = os.path.join(self.PFSSPEC_DATA_PATH, 'download/models/stellar/grid/bosz/bosz_5000/')
 
-        gridreader = BoszGridReader()
+        gridreader = Bosz2017GridReader()
         gridreader.top = 10
         gridreader.parallel = False
 
-        reader = gridreader.reader = BoszSpectrumReader(path, wave_lim=[3000, 9000], resolution=5000, format='ascii')
+        reader = gridreader.reader = Bosz2017SpectrumReader(path, wave_lim=[3000, 9000], resolution=5000, format='ascii')
         fn = reader.get_filename(M_H=0.0, T_eff=5000.0, log_g=1.0, a_M=0.0, C_M=0.0, R=5000)
         fn = os.path.join(path, fn)
         spec = reader.read(fn)

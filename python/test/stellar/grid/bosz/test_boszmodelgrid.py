@@ -3,7 +3,7 @@ import numpy as np
 
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 
 from ....core.test_base import TestBase
 
@@ -14,7 +14,7 @@ class TestBoszModelGrid(TestBase):
         else:
             fn = os.path.join(self.PFSSPEC_DATA_PATH, 'models/stellar/grid/bosz/bosz_50000_rbf/fit/spectra.h5')
 
-        grid = ModelGrid(Bosz(normalized=normalized), ArrayGrid)
+        grid = ModelGrid(Bosz2017(normalized=normalized), ArrayGrid)
         grid.preload_arrays = False
         grid.load(fn, format='h5')
 
@@ -22,6 +22,16 @@ class TestBoszModelGrid(TestBase):
 
     def test_get_nearest_model(self):
         grid = self.get_grid()
+        spec = grid.get_nearest_model(M_H=-1.5, T_eff=5000, log_g=1.5, a_M=0.0, C_M=0.0)
+        self.assertIsNotNone(spec)
+
+    def test_from_file(self):
+        # The files were written when the class was called Bosz
+        fn = os.path.join(self.PFSSPEC_DATA_PATH, 'models/stellar/grid/bosz/bosz_5000_full/spectra.h5')
+        grid = ModelGrid.from_file(fn)
+        self.assertIsInstance(grid.config, Bosz2017)
+        self.assertEqual((14, 66, 11, 6, 4), grid.get_shape())
+
         spec = grid.get_nearest_model(M_H=-1.5, T_eff=5000, log_g=1.5, a_M=0.0, C_M=0.0)
         self.assertIsNotNone(spec)
 

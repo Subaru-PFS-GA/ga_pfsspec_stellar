@@ -4,10 +4,10 @@ import pandas as pd
 import re
 from astropy.io import fits
 
-from pfs.ga.pfsspec.core.io import SpectrumReader
 from pfs.ga.pfsspec.stellar.grid.bosz import BoszSpectrum
+from .boszspectrumreaderbase import BoszSpectrumReaderBase
 
-class BoszSpectrumReader(SpectrumReader):
+class Bosz2017SpectrumReader(BoszSpectrumReaderBase):
 
     # NOTE: wavelength values in the files have serious round-off errors,
     #       `correct_wave_grid` is used to calculate bins from scratch at 
@@ -43,6 +43,7 @@ class BoszSpectrumReader(SpectrumReader):
     MAP_C_M = {
         'm03': -0.25,
         'm05': -0.5,
+        'm08': -0.75,
         'p00': 0.0,
         'p03': 0.25,
         'p05': 0.5,
@@ -56,28 +57,22 @@ class BoszSpectrumReader(SpectrumReader):
     }
 
     def __init__(self, path=None, format=None, wave_lim=None, resolution=None, orig=None):
-        super(BoszSpectrumReader, self).__init__(wave_lim=wave_lim, orig=orig)
+        super(Bosz2017SpectrumReader, self).__init__(path=path, wave_lim=wave_lim, resolution=resolution, orig=orig)
 
-        if not isinstance(orig, BoszSpectrumReader):
-            self.path = path
+        if not isinstance(orig, Bosz2017SpectrumReader):
             self.format = format
-            self.resolution = resolution
         else:
-            self.path = path or orig.path
             self.format = format or orig.format
-            self.resolution = resolution or orig.resolution
 
     def add_args(self, parser):
-        super(BoszSpectrumReader, self).add_args(parser)
+        super(Bosz2017SpectrumReader, self).add_args(parser)
 
         parser.add_argument("--format", type=str, default='ascii', choices=['ascii', 'fits'], help="Data format.\n")
-        parser.add_argument("--resolution", type=int, default=None, help="Resolution.\n")
 
     def init_from_args(self, args):
-        super(BoszSpectrumReader, self).init_from_args(args)
+        super(Bosz2017SpectrumReader, self).init_from_args(args)
 
         self.format = self.get_arg('format', self.format, args)
-        self.resolution = self.get_arg('resolution', self.resolution, args)
         
     def correct_wave_grid(self, wlim, resolution):
         # BOSZ spectra are written to the disk with 3 decimals which aren't
@@ -110,7 +105,7 @@ class BoszSpectrumReader(SpectrumReader):
         
         return cwave
 
-    def read(self, file=None):
+    def read_spectrum(self, file):
         if self.format == 'ascii':
             spec = self.read_ascii(file)
         elif self.format == 'fits':
@@ -118,25 +113,9 @@ class BoszSpectrumReader(SpectrumReader):
         else:
             raise NotImplementedError()
 
-        log_wave = np.log(spec.wave)
-        wave_edges = np.empty((2, spec.wave.shape[0]), dtype=spec.wave.dtype)        
-        wave_edges[0, 1:] = wave_edges[1, :-1] = np.exp((log_wave[1:] + log_wave[:-1]) / 2)
-        wave_edges[0, 0] = np.exp(log_wave[0] - (log_wave[1] - log_wave[0]) / 2)
-        wave_edges[1, -1] = np.exp(log_wave[-1] + (log_wave[-1] - log_wave[-2]) / 2)
-        spec.wave_edges = wave_edges
-
-        spec.resolution = self.resolution
-        spec.is_wave_regular = True
-        spec.is_wave_lin = False
-        spec.is_wave_log = True
-
         return spec
 
-    def read_fits(self, file=None):
-
-        if file is None:
-            file = self.path
-
+    def read_fits(self, file):
         hdus = fits.open(file, memmap=False)
         
         # Use original wavelengths from the file
@@ -146,10 +125,7 @@ class BoszSpectrumReader(SpectrumReader):
         d = int(300000 // self.resolution // 2)
         wave = 10 * self.correct_wave_grid(wlim=(100, 32000), resolution=300000)[::d]
 
-        if self.wave_lim is not None:
-            filt = (self.wave_lim[0] <= wave) & (wave <= self.wave_lim[1])
-        else:
-            filt = slice(None)
+        filt = self.get_wave_filter(wave)
 
         spec = BoszSpectrum()
         spec.wave = np.array(wave[filt])
@@ -161,9 +137,6 @@ class BoszSpectrumReader(SpectrumReader):
     def read_ascii(self, file):
         compression = None
         
-        if file is None:
-            file = self.path
-
         if type(file) is str:
             fn, ext = os.path.splitext(file)
             if ext == '.bz2':
@@ -187,10 +160,7 @@ class BoszSpectrumReader(SpectrumReader):
         d = int(300000 // self.resolution // 2)
         wave = 10 * self.correct_wave_grid(wlim=(100, 32000), resolution=300000)[::d]
 
-        if self.wave_lim is not None:
-            filt = (self.wave_lim[0] <= wave) & (wave <= self.wave_lim[1])
-        else:
-            filt = slice(None)
+        filt = self.get_wave_filter(wave)
 
         spec = BoszSpectrum()
         spec.wave = np.array(wave[filt])
@@ -279,9 +249,9 @@ class BoszSpectrumReader(SpectrumReader):
         m = re.search(p, filename)
 
         return{
-            'M_H': BoszSpectrumReader.MAP_FE_H[m.group(1)],
-            'C_M': BoszSpectrumReader.MAP_C_M[m.group(2)],
-            'a_M': BoszSpectrumReader.MAP_O_M[m.group(3)],
+            'M_H': Bosz2017SpectrumReader.MAP_FE_H[m.group(1)],
+            'C_M': Bosz2017SpectrumReader.MAP_C_M[m.group(2)],
+            'a_M': Bosz2017SpectrumReader.MAP_O_M[m.group(3)],
             'T_eff': float(m.group(4)),
             'log_g': float(m.group(5)) / 10
         }

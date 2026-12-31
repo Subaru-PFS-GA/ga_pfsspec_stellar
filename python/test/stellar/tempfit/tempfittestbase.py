@@ -5,7 +5,7 @@ import numpy.testing as npt
 from pfs.ga.pfsspec.core.physics import Physics
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 from pfs.ga.pfsspec.core import Filter
 from pfs.ga.pfsspec.sim.obsmod import Detector
 from pfs.ga.pfsspec.core.obsmod.psf import PcaPsf, GaussPsf

@@ -2,7 +2,7 @@ import multiprocessing
 import time
 
 from pfs.ga.pfsspec.stellar.grid.io import AtmGridReader
-from .boszspectrumreader import BoszSpectrumReader
+from .bosz2017spectrumreader import Bosz2017SpectrumReader
 from .boszatmreader import BoszAtmReader
 
 class BoszAtmGridReader(AtmGridReader):
@@ -17,7 +17,7 @@ class BoszAtmGridReader(AtmGridReader):
         logger = multiprocessing.get_logger()
         # Use parser function from spectrum reader but otherwise
         # self.reader should be a KuruczAtmReader
-        params = BoszSpectrumReader.parse_filename(file)
+        params = Bosz2017SpectrumReader.parse_filename(file)
         index = self.grid.get_index(**params)
         with open(file, mode='r') as f:
             atm = self.reader.read(f)

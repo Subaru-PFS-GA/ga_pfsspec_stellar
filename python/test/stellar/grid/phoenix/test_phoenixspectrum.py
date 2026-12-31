@@ -4,7 +4,7 @@ from pfs.ga.pfsspec.core import Filter
 from pfs.ga.pfsspec.core.grid import ArrayGrid
 from pfs.ga.pfsspec.core.grid import RbfGrid
 from pfs.ga.pfsspec.stellar.grid import ModelGrid
-from pfs.ga.pfsspec.stellar.grid.bosz import Bosz
+from pfs.ga.pfsspec.stellar.grid.bosz import Bosz2017
 from pfs.ga.pfsspec.stellar.grid.phoenix import Phoenix
 
 from ....core.test_base import TestBase
