@@ -63,6 +63,7 @@ class ModelGrid(PfsObject):
     # Packages of the grid configurations, if different from the lower case name of the class
     CONFIG_PACKAGES = {
         'Bosz2017': 'bosz',
+        'Bosz2024': 'bosz',
     }
 
     def __init__(self, config, grid_type, orig=None):

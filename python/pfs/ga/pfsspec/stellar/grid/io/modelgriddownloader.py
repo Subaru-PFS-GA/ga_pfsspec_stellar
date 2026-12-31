@@ -1,4 +1,6 @@
 import os
+import time
+from collections import Counter
 from tqdm import tqdm
 
 from pfs.ga.pfsspec.core.setup_logger import logger
@@ -15,15 +17,19 @@ class ModelGridDownloader(Downloader):
         if not isinstance(orig, ModelGridDownloader):
             self.grid = grid
             self.reader = None
+            self.delay = 0          # Time to wait after each file, in seconds
         else:
             self.grid = grid if grid is not None else orig.grid
             self.reader = orig.reader
+            self.delay = orig.delay
 
     def add_subparsers(self, configurations, parser):
         return None
             
     def add_args(self, parser, config):
         super().add_args(parser, config)
+
+        parser.add_argument('--delay', type=float, help='Time to wait after each file, in seconds.\n')
 
         # Add spectrum reader parameters
         reader = self.create_reader(None, None)
@@ -35,6 +41,8 @@ class ModelGridDownloader(Downloader):
 
     def init_from_args(self, script, config, args):
         super().init_from_args(script, config, args)
+
+        self.delay = self.get_arg('delay', self.delay, args)
         
         self.grid = self.create_grid()
         self.grid.init_from_args(args)
@@ -43,7 +51,7 @@ class ModelGridDownloader(Downloader):
         self.reader.init_from_args(args)
 
     def process_item_error(self, ex, i):
-        raise NotImplementedError()
+        raise ex
 
     def process_item(self, i):
         # Called when processing the grid point by point
@@ -51,9 +59,19 @@ class ModelGridDownloader(Downloader):
         fn = self.reader.get_filename(**params)
         url = self.reader.get_url(**params)
 
-        # Download file with wget
+        return self.download_file(url, fn)
+
+    def download_file(self, url, fn):
+        # Download a single file with wget, unless it already exists when resuming. Incomplete
+        # files are never kept under their final name.
         outfile = os.path.join(self.outdir, fn)
-        self.wget_download(url, outfile, resume=self.resume, create_dir=True)
+        if self.resume and os.path.isfile(outfile):
+            return 'existing'
+
+        found = self.wget_download_strict(url, outfile)
+        time.sleep(self.delay)
+
+        return 'downloaded' if found else 'missing'
 
     def create_grid(self):
         raise NotImplementedError()
@@ -69,10 +87,19 @@ class ModelGridDownloader(Downloader):
 
         g = GridEnumerator(self.grid, s=self.grid.get_slice(), top=self.top)
         t = tqdm(total=len(g))
+        count = Counter()
         with SmartParallel(verbose=False, parallel=self.parallel, threads=self.threads) as p:
             for res in p.map(self.process_item, self.process_item_error, g):
-                # Nothing to do here, file is saved in process_item
+                # File is saved in process_item
+                count[res] += 1
                 t.update(1)
+
+        logger.info(f"{count['downloaded']} files downloaded, {count['existing']} already existed, "
+                    f"{count['missing']} models are missing from the archive.")
+
+        # It is normal that some of the models are missing, but not all of them
+        if count['downloaded'] + count['existing'] == 0:
+            raise Exception(f"None of the {count['missing']} models exist in the archive.")
 
         logger.info("Grid downloaded.")
 
