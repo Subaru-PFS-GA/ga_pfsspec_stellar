@@ -5,7 +5,9 @@ from pfs.ga.pfsspec.core import Trace
 from pfs.ga.pfsspec.core.plotting import styles
 from pfs.ga.pfsspec.core.util.args import *
 from pfs.ga.pfsspec.core.plotting import DiagramPage, DiagramAxis, CornerPlot
+from pfs.ga.pfsspec.core.sampling import Distribution
 from .tempfittrace import TempFitTrace
+from .tempfitflag import TempFitFlag
 
 class ModelGridTempFitTrace(TempFitTrace):
     def __init__(self,
@@ -20,6 +22,11 @@ class ModelGridTempFitTrace(TempFitTrace):
         self.plot_params_cov = False
         self.plot_params_convergence = False
         self.plot_log_L_map = False
+
+        # Ranges of the parameters on the corner plot, either a fixed range as a tuple, the half width of
+        # a window around the best fit value, or None for the entire range allowed in the fit. Parameters
+        # not in the dictionary are plotted within 10 sigma of the best fit value.
+        self.param_ranges = {}
 
         super().__init__(id=id, figdir=figdir, logdir=logdir, plot_inline=plot_inline, plot_level=plot_level, log_level=log_level)
     
@@ -66,7 +73,8 @@ class ModelGridTempFitTrace(TempFitTrace):
                          rv_0, rv_fit, rv_err, rv_bounds, rv_prior, rv_step, rv_fixed,
                          params_0, params_fit, params_err, params_bounds, params_priors, params_steps, params_free,
                          cov, cov_params,
-                         log_L_0, log_L_fit, log_L_fun):
+                         log_L_0, log_L_fit, log_L_fun,
+                         flags=None, rv_flags=None, params_flags=None):
         
         for p in params_fit:
             if p in self.params_iter:
@@ -82,7 +90,8 @@ class ModelGridTempFitTrace(TempFitTrace):
             # Corner plot of parameters
             self._plot_fit_results(rv_0, rv_fit, rv_err, rv_bounds, rv_prior, rv_step, rv_fixed,
                                       params_0, params_fit, params_err, params_bounds, params_priors, params_steps, params_free,
-                                      cov, cov_params)
+                                      cov, cov_params,
+                                      flags=flags, rv_flags=rv_flags, params_flags=params_flags)
 
         # Plot the convergence of template params, if available
         if (self.plot_params_convergence is None and self.plot_level >= Trace.PLOT_LEVEL_TRACE \
@@ -109,10 +118,44 @@ class ModelGridTempFitTrace(TempFitTrace):
         
         self.flush_figures()
         
+    def _get_param_limits(self, bounds, prior):
+        """
+        Return the range of a parameter allowed by the bounds and the prior, None where there is no limit.
+        """
+
+        limits = [ bounds ] if bounds is not None else []
+        if isinstance(prior, Distribution):
+            limits.append((prior.min, prior.max))
+
+        lower = [ l[0] for l in limits if l[0] is not None ]
+        upper = [ l[1] for l in limits if l[1] is not None ]
+
+        return (max(lower) if len(lower) > 0 else None, min(upper) if len(upper) > 0 else None)
+
+    def _get_param_range(self, name, fit, err, limits):
+        """
+        Return the range of a parameter on the corner plot, see `param_ranges`.
+        """
+
+        if name in self.param_ranges:
+            r = self.param_ranges[name]
+            if r is None and None not in limits:
+                return list(limits)
+            elif isinstance(r, tuple):
+                return list(r)
+            elif r is not None:
+                return [fit - r, fit + r]
+
+        if not (np.isnan(fit) or np.isnan(err)):
+            return [fit - 10 * err, fit + 10 * err]
+        else:
+            return None
+
     def _plot_fit_results(self,
                           rv_0, rv_fit, rv_err, rv_bounds, rv_prior, rv_step, rv_fixed,
                           params_0, params_fit, params_err, params_bounds, params_priors, params_steps, params_free,
-                          cov, cov_params):
+                          cov, cov_params,
+                          flags=None, rv_flags=None, params_flags=None):
 
         # TODO: move it to a function and remove duplicate lines
         # Plot corner plot of parameters
@@ -121,6 +164,7 @@ class ModelGridTempFitTrace(TempFitTrace):
             nparam += 1
         f = self.get_diagram_page('pfsGA-tempfit-params-{id}',
                                   title='TempFit parameters - {id}',
+                                  subtitle=self._format_flags(TempFitFlag.get_names(flags)) if flags is not None else None,
                                   npages=1, nrows=nparam, ncols=nparam,
                                   page_options=dict(
                                       page_size=(8.0, 11.0),
@@ -131,21 +175,24 @@ class ModelGridTempFitTrace(TempFitTrace):
         # Collect the axes from the free parameters and RV
         axes = []
         priors = []
-        for p in params_free:
-            # limits = params_bounds[p]
-            if not (np.isnan(params_fit[p]) or np.isnan(params_err[p])):
-                limits = [params_fit[p] - 10 * params_err[p], params_fit[p] + 10 * params_err[p]]
-            else:
-                limits = None
-            axes.append(DiagramAxis(limits, label=self._get_param_label(p)))
-            priors.append((params_priors[p] if params_priors is not None and p in params_priors else None,
-                           limits, None, None))
+        limits = []
+        lines = []
 
-        # limits = rv_bounds
+        def add_param(p, fit, err, bounds, prior, flags):
+            limits.append(self._get_param_limits(bounds, prior))
+            r = self._get_param_range(p, fit, err, limits[-1])
+            axes.append(DiagramAxis(r, label=self._get_param_axis_label(p)))
+            priors.append((prior, r, None, None))
+            lines.append([ (self._format_param(p, fit, err), self._get_param_color(flags)) ])
+
+        for p in params_free:
+            add_param(p, params_fit[p], params_err[p],
+                      params_bounds.get(p) if params_bounds is not None else None,
+                      params_priors.get(p) if params_priors is not None else None,
+                      params_flags.get(p) if params_flags is not None else None)
+
         if not rv_fixed:
-            limits = [rv_fit - 10 * rv_err, rv_fit + 10 * rv_err]
-            axes.append(DiagramAxis(limits, label=self._get_param_label('v_los')))
-            priors.append((rv_prior, limits, None, None))
+            add_param('v_los', rv_fit, rv_err, rv_bounds, rv_prior, rv_flags)
 
         cc = CornerPlot(f, axes)
 
@@ -161,7 +208,7 @@ class ModelGridTempFitTrace(TempFitTrace):
                 idx.append(params_free.index(p))
         mu = np.array(mu)
         if cov is not None and not np.any(np.isnan(cov)):
-            cc.plot_covariance(mu, cov, idx, sigma=[1, 2, 3])
+            cc.plot_covariance(mu, cov, idx, sigma=[1, 2, 3], linewidth=0.6)
         
         # Plot the best fit values with error bars
         all_params = [ (params_fit[p], params_err[p]) for p in params_free ]
@@ -172,8 +219,11 @@ class ModelGridTempFitTrace(TempFitTrace):
         # Plot the priors            
         cc.plot_priors(*priors, normalize=True, auto_limits=True)
 
+        # Shade the values which are not allowed in the fit
+        cc.shade_limits(*limits)
+
         # Print the final best fit parameters and their errors
-        cc.print_parameters(*all_params)
+        cc.print_parameters(lines)
 
     def _plot_params_convergence(self, key, /, params=None, log_L=None, title=None):
         
@@ -189,7 +239,7 @@ class ModelGridTempFitTrace(TempFitTrace):
             ax = f.add_axes((0, i + 1, 0))
             ax.plot(params[p], '-k')
             ax.set_xlabel('iteration')
-            ax.set_ylabel(self._get_param_label(p))
+            ax.set_ylabel(self._get_param_axis_label(p))
 
     def _plot_log_L_map(self, key, /, params=None, log_L=None, title=None):
 

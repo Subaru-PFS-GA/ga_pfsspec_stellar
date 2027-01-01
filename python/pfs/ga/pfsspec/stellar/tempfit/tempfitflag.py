@@ -24,3 +24,11 @@ class TempFitFlag(IntFlag):
     NOPHOTOMETRY = 1 << 13          # No broadband photometry available at all
     NOFLUXSCALE = 1 << 14           # Absolute flux scale could not be determined, the flux is not calibrated to photometry
     NOSIGNAL = 1 << 15              # The median flux of all exposures is negative, in at least one of the arms
+
+    @staticmethod
+    def get_names(flags):
+        """
+        Return the list of the names of the flags set in `flags`.
+        """
+
+        return [ f.name for f in TempFitFlag if f.value & flags != 0 ]

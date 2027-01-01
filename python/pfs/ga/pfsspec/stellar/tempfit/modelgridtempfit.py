@@ -1858,7 +1858,8 @@ class ModelGridTempFit(TempFit):
                                         state.rv_0, state.rv_fit, state.rv_err, state.rv_bounds, state.rv_prior, state.rv_step, state.rv_fixed,
                                         state.params_0, state.params_fit, state.params_err, state.params_bounds, state.params_priors, state.params_steps, state.params_free,
                                         state.cov, state.cov_params,
-                                        state.log_L_0, log_L_fun(state.rv_fit), log_L_fun)
+                                        state.log_L_0, log_L_fun(state.rv_fit), log_L_fun,
+                                        flags=state.flags, rv_flags=state.rv_flags, params_flags=state.params_flags)
 
         return ModelGridTempFitResults.from_state(state), state
 
