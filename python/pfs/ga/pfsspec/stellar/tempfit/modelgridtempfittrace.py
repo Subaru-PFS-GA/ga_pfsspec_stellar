@@ -167,7 +167,7 @@ class ModelGridTempFitTrace(TempFitTrace):
                                   subtitle=self._format_flags(TempFitFlag.get_names(flags)) if flags is not None else None,
                                   npages=1, nrows=nparam, ncols=nparam,
                                   page_options=dict(
-                                      page_size=(8.0, 11.0),
+                                      page_size=(8.0, 8.0),
                                       margins=(0.7, 0.5, 0.5, 0.5),
                                       gutters=(0.15, 0.15)   
                                   ))
@@ -208,7 +208,7 @@ class ModelGridTempFitTrace(TempFitTrace):
                 idx.append(params_free.index(p))
         mu = np.array(mu)
         if cov is not None and not np.any(np.isnan(cov)):
-            cc.plot_covariance(mu, cov, idx, sigma=[1, 2, 3], linewidth=0.6)
+            cc.plot_covariance(mu, cov, idx, sigma=[1, 2, 3], linewidth=0.6, color='red')
         
         # Plot the best fit values with error bars
         all_params = [ (params_fit[p], params_err[p]) for p in params_free ]
