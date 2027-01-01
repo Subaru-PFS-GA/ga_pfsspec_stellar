@@ -1844,6 +1844,9 @@ class ModelGridTempFit(TempFit):
             state.flags |= TempFitFlag.RVFITMULTIMODAL
             logger.warning("Log likelihood around the best fit RV is multimodal.")
 
+        # Calculate the standard parameters which are not fitted directly
+        self.calculate_params_conv(state)
+
         if self.trace is not None:
             # If tracing, evaluate the template at the best fit parameters for each exposure
             ss, tt = self.append_corrections_and_templates(state,
@@ -2338,6 +2341,69 @@ class ModelGridTempFit(TempFit):
         self._check_errors_missing(state, state.cov_params)
 
         return ModelGridTempFitResults.from_state(state), state
+
+    def calculate_params_conv(self, state):
+        """
+        Calculate the standard parameters which are not axes of the grid from the best fit parameters,
+        see `ModelGrid.convert_params`. An example is C_M of the GK2025 grid, which depends on C, M_H
+        and log_g.
+
+        The errors are propagated from the covariance matrix. The derivatives are calculated over
+        plus/minus one sigma, because the conversion is not necessarily smooth. The error is NaN if there
+        is no covariance matrix, or a free parameter that the converted one depends on is missing from it.
+        The covariance matrix itself is not extended because that would make it singular.
+
+        The converted parameters get the flags of the parameters they replace.
+        """
+
+        # The axes are the same in the grids of all arms
+        grid = self.template_grids[list(self.template_grids.keys())[0]]
+
+        params_conv = grid.convert_params(state.params_fit)
+        names = [ p for p in params_conv if p not in state.params_fit ]
+        replaced = [ p for p in state.params_fit if p not in params_conv ]
+
+        # Derivatives of the converted parameters, only the axes of the grid have an effect on them
+        params_free = [ p for p in state.params_free if grid.has_axis(p) ]
+        grid_bounds = self.determine_grid_bounds(None, params_free)
+        cov_params = state.cov_params if state.cov is not None else []
+
+        jac = { p: {} for p in names }
+        for s in params_free:
+            i = cov_params.index(s) if s in cov_params else None
+            if i is not None and np.isfinite(state.cov[i, i]):
+                step = np.sqrt(state.cov[i, i])
+            else:
+                step = state.params_scale[s]
+
+            # The conversion is not defined outside the grid
+            lo = max(state.params_fit[s] - step, grid_bounds[s][0])
+            hi = min(state.params_fit[s] + step, grid_bounds[s][1])
+            conv_lo = grid.convert_params({ **state.params_fit, s: lo })
+            conv_hi = grid.convert_params({ **state.params_fit, s: hi })
+            for p in names:
+                jac[p][s] = (conv_hi[p] - conv_lo[p]) / (hi - lo)
+
+        state.params_conv = {}
+        state.params_conv_err = {}
+        state.params_conv_flags = {}
+        for p in names:
+            # Find the elements of the covariance matrix by name because some of the parameters
+            # can be missing from it, see `get_params_for_diff`
+            deps = [ s for s in params_free if jac[p][s] != 0 ]
+            if all(s in cov_params for s in deps):
+                idx = [ cov_params.index(s) for s in deps ]
+                J = np.array([ jac[p][s] for s in deps ])
+                err = np.sqrt(J @ state.cov[np.ix_(idx, idx)] @ J) if len(deps) > 0 else 0.0
+            else:
+                err = np.nan
+                logger.warning(f"Could not calculate the error of {p} because some of the parameters {deps} are not in the covariance matrix.")
+
+            state.params_conv[p] = float(params_conv[p])
+            state.params_conv_err[p] = float(err)
+            state.params_conv_flags[p] = TempFitFlag.OK
+            for s in replaced:
+                state.params_conv_flags[p] |= state.params_flags.get(s, TempFitFlag.OK)
 
     def randomize_init_params(
         self,
