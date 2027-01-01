@@ -32,6 +32,7 @@ class TempFitTrace(Trace, SpectrumTrace):
         self.plot_rv_guess = None
         self.plot_rv_test = None
         self.plot_rv_fit = None
+        self.plot_rv_fit_zoom = None
         self.plot_rv_convergence = None
 
         self.plot_continuum_fit_start = None
@@ -61,6 +62,7 @@ class TempFitTrace(Trace, SpectrumTrace):
         self.plot_rv_guess = get_arg('plot_rv_guess', self.plot_rv_guess, args)
         self.plot_rv_test = get_arg('plot_rv_test', self.plot_rv_test, args)
         self.plot_rv_fit = get_arg('plot_rv_fit', self.plot_rv_fit, args)
+        self.plot_rv_fit_zoom = get_arg('plot_rv_fit_zoom', self.plot_rv_fit_zoom, args)
         self.plot_rv_convergence = get_arg('plot_rv_convergence', self.plot_rv_convergence, args)
 
         self.plot_continuum_fit_start = get_arg('plot_continuum_fit_start', self.plot_continuum_fit_start, args)
@@ -102,7 +104,7 @@ class TempFitTrace(Trace, SpectrumTrace):
     def on_test_rv(self, rv, log_L, rv_fit, rv_err, peaks):
         # Called when the distribution is tested
 
-        if self.plot_rv_test is None and self.plot_level >= Trace.PLOT_LEVEL_INFO \
+        if self.plot_rv_test is None and self.plot_level >= Trace.PLOT_LEVEL_DEBUG \
             or self.plot_rv_test:
 
             self._plot_rv_fit('pfsGA-tempfit-rv-test-{id}',
@@ -137,7 +139,10 @@ class TempFitTrace(Trace, SpectrumTrace):
                 rv_0=rv_0, rv_bounds=rv_bounds, rv_prior=rv_prior, rv_step=rv_step,
                 rv_guess=rv_guess, rv_fit=rv_fit, rv_err=rv_err,
                 title='TempFit results - {id}')
-            
+
+        if self.plot_rv_fit_zoom is None and self.plot_level >= Trace.PLOT_LEVEL_INFO \
+            or self.plot_rv_fit_zoom:
+
             # Plot a zoom-in of the likelihood function
             if log_L_fun is not None and rv_fit is not None and rv_err is not None:
 

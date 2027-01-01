@@ -15,6 +15,7 @@ class ModelGridTempFitTrace(TempFitTrace):
                  plot_level=Trace.PLOT_LEVEL_NONE,
                  log_level=Trace.LOG_LEVEL_NONE):
 
+        self.plot_params_fit = None
         self.plot_params_priors = False
         self.plot_params_cov = False
         self.plot_params_convergence = False
@@ -33,6 +34,7 @@ class ModelGridTempFitTrace(TempFitTrace):
     def init_from_args(self, script, config, args):
         super().init_from_args(script, config, args)
 
+        self.plot_params_fit = get_arg('plot_params_fit', self.plot_params_fit, args)
         self.plot_params_priors = get_arg('plot_params_priors', self.plot_params_priors, args)
         self.plot_params_cov = get_arg('plot_params_cov', self.plot_params_cov, args)
         self.plot_params_convergence = get_arg('plot_params_convergence', self.plot_params_convergence, args)
@@ -74,8 +76,8 @@ class ModelGridTempFitTrace(TempFitTrace):
                             rv_0, rv_fit, rv_err, rv_bounds, rv_prior, rv_step, rv_fixed,
                             log_L_0, log_L_fit, log_L_fun)
         
-        if self.plot_rv_fit is None and self.plot_level >= Trace.PLOT_LEVEL_INFO \
-            or self.plot_rv_fit:
+        if self.plot_params_fit is None and self.plot_level >= Trace.PLOT_LEVEL_INFO \
+            or self.plot_params_fit:
             
             # Corner plot of parameters
             self._plot_fit_results(rv_0, rv_fit, rv_err, rv_bounds, rv_prior, rv_step, rv_fixed,
@@ -135,14 +137,14 @@ class ModelGridTempFitTrace(TempFitTrace):
                 limits = [params_fit[p] - 10 * params_err[p], params_fit[p] + 10 * params_err[p]]
             else:
                 limits = None
-            axes.append(DiagramAxis(limits, label=p))
+            axes.append(DiagramAxis(limits, label=self._get_param_label(p)))
             priors.append((params_priors[p] if params_priors is not None and p in params_priors else None,
                            limits, None, None))
 
         # limits = rv_bounds
         if not rv_fixed:
             limits = [rv_fit - 10 * rv_err, rv_fit + 10 * rv_err]
-            axes.append(DiagramAxis(limits, label='v_los'))
+            axes.append(DiagramAxis(limits, label=self._get_param_label('v_los')))
             priors.append((rv_prior, limits, None, None))
 
         cc = CornerPlot(f, axes)
@@ -187,7 +189,7 @@ class ModelGridTempFitTrace(TempFitTrace):
             ax = f.add_axes((0, i + 1, 0))
             ax.plot(params[p], '-k')
             ax.set_xlabel('iteration')
-            ax.set_ylabel(p)
+            ax.set_ylabel(self._get_param_label(p))
 
     def _plot_log_L_map(self, key, /, params=None, log_L=None, title=None):
 
