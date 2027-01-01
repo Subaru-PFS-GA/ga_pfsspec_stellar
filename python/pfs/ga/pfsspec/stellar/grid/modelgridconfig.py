@@ -67,6 +67,25 @@ class ModelGridConfig(GridConfig):
     def create_spectrum(self):
         return ModelSpectrum()
 
+    def convert_params(self, params):
+        """
+        Convert the parameters of the grid to standard ones. Override this function for grids which
+        have axes with a custom definition.
+
+        Parameters
+        ----------
+        params : dict
+            Parameter values, scalars or arrays, with the names of the grid axes. Other parameters are
+            returned unchanged.
+
+        Returns
+        -------
+        dict
+            New dictionary with the standard parameters
+        """
+
+        return dict(params)
+
     def create_continuum_model(self):
         if self.continuum_model_type is not None:
             model = self.continuum_model_type()

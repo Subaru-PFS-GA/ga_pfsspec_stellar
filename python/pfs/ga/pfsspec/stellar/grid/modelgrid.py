@@ -342,6 +342,13 @@ class ModelGrid(PfsObject):
 
         return self.wave_slice
 
+    def convert_params(self, params):
+        """
+        Convert the parameters of the grid to standard ones, see `ModelGridConfig.convert_params`.
+        """
+
+        return self.config.convert_params(params)
+
     def get_constants(self):
         """
         Returns the constants of the continuum model, if any. These are stored in the grid file.
